@@ -1,0 +1,2610 @@
+---
+title: "16SRelative_Abundnace"
+author: "Qiqiong Li"
+date: "2024-12-07"
+output:
+  pdf_document: default
+  html_document: default
+---
+
+```{r Setup:安装包和系统升级, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+
+###install packages KMDA
+#install.packages("ggradar")  
+#library(installr)
+#updateR()
+
+
+#####一些重要R包的安装步骤
+#remotes::install_github("cran/KMDA")
+#if (!require("ggClusterNet")) {remotes::install_github("taowenmicro/ggClusterNet") }
+
+##install the micerobiomeMarker 
+#if (!requireNamespace("remotes", quietly=TRUE))
+ # install.packages("remotes")
+#remotes::install_github("yiluheihei/microbiomeMarker")
+#devtools::install_github("Hy4m/linkET", force = TRUE)
+
+##INSTALL THE PACKAGE ggpicrust2
+#pkgs <- c("phyloseq", "ALDEx2", "SummarizedExperiment", "Biobase", "devtools", "ComplexHeatmap", "BiocGenerics", "BiocManager", "metagenomeSeq", "Maaslin2", "edgeR", "lefser", "limma", "KEGGREST", "DESeq2") ##the install of Maaslin2:install_github("biobakery/Maaslin2")
+#for (pkg in pkgs) {
+#if (!requireNamespace(pkg, quietly = TRUE))
+#BiocManager::install(pkg)
+#}
+#要从 GitHub 安装ggpicrust2的最新开发版本
+
+#devtools::install_github("cafferychen777/ggpicrust2")
+# devtools::install_github("wsteenhu/microbiomer")
+# devtools::install_local("C:/Users/qqli7/AppData/Local/R/win-library/4.4/ggcor_master.zip" ) 
+
+##ggcor等几个包安装非常困难，原作者下架或者依赖包很多。ggcor安装教程：https://mp.weixin.qq.com/s/xax3xsSIA9UkYdYU6SNWig#
+
+
+Sys.setenv(LANGUAGE = "en")##设置报错语言
+rm(list=ls())
+
+library(ape)
+library(apeglm)
+library(Biostrings)
+library(Boruta)
+library(circlize)
+library(DESeq2)
+library(devtools)
+library(dplyr)
+library(EnhancedVolcano)
+library(file2meco)
+library(ggalluvial)
+library(GGally)
+library(ggClusterNet)
+library(ggcor)
+library(ggExtra)
+library(ggh4x)
+library(ggnested)
+library(ggpicrust2)
+library(ggplot2)
+library(ggnewscale)
+library(ggpubr)
+library(ggraph)
+library(ggrepel)
+library(ggsci)
+library(ggtern)
+library(ggthemes)
+library(ggvenn)
+library(ggradar)
+library(Hmisc)
+library(igraph)
+#library(linkET)
+library(LorMe)
+library(knitr)
+library(magrittr)
+library(metagenomeSeq)
+library(microbiome)
+library(microbiomeMarker)
+library(microbiomer)
+library(microbiomeSeq)
+library(microeco)
+library(multiROC)
+library(network)
+library(openxlsx)
+library(parallel)
+library(patchwork)
+library(pheatmap)
+library(phyloseq)
+library(psych)
+library(reshape2)
+library(rfPermute)
+library(rsample)
+library(RColorBrewer)
+library(scales)
+library(ShortRead)
+library(sna)
+library(tibble)
+library(tidyverse)
+library(UpSetR)
+library(vegan)
+
+```
+
+
+```{r Pretreatment:数据清洗和重命名, echo=FALSE}
+#--------读取CSV文件------------#
+setwd("E:/Onedrive_Qiqiong/OneDrive/4HPlaptop/Data/202403animal/16S/Rel_4Flavonoids")
+
+ASV_Tax<-read.csv("ASV_Taxa.csv",row.names = 1)
+ASV_Abu <- read.csv("ASV_Abundance.csv",row.names = 1)
+
+metadata<-read.csv("metadata_correlation.csv")
+##对ASV进行批次系数校正.
+ASV_Abu[] <- lapply(ASV_Abu, function(x) x * 0.94)
+ASV_Abu[] <- lapply(ASV_Abu, function(x) if (is.numeric(x)) round(x) else x)
+write.csv(ASV_Abu, "ASV_Abundance_corrected.csv")
+
+#--------------------数据清洗---------------------#
+#去除在界水平和门水平上unclassified,unidentified,uncultured的Taxon
+filtered_Tax <- ASV_Tax[
+  ASV_Tax$superkingdom == "Bacteria" & 
+    !grepl("Unassigned|unidentified|unclassified|\\d", ASV_Tax$phylum, ignore.case = TRUE), 
+]
+
+
+
+# 删除所有值为NA的列
+filtered_Tax <- filtered_Tax[, colSums(!is.na(filtered_Tax)) > 0]
+ASV_Abu <- ASV_Abu[rownames(filtered_Tax),]#同步提取
+
+#计算相对丰度用于后续数据清洗
+total_reads <- colSums(ASV_Abu)
+ASV_relative_abundance <- sweep(ASV_Abu, 2, total_reads, "/")##获取相对丰度表
+total_relative_abundance <- rowSums(ASV_relative_abundance)
+
+
+###以下几种清洗方式,按需任选一种即可
+##方式1.过滤总相对丰度低于 0.0001 的 ASV，并输出绝对 reads 数表
+filtered_ASV_Abu <- ASV_Abu[total_relative_abundance >= 0.0001, ]# 筛选总相对丰度 >= 0.0001 的 ASV
+filtered_Tax <- filtered_Tax[rownames(filtered_ASV_Abu), ]#同步提取taxa表
+
+
+##方式2. 过滤总相对丰度低于 0.0001 的 ASV，并输出相对丰度表
+#filtered_ASV_Abu <- ASV_relative_abundance[total_relative_abundance >= 0.0001, ]# 总相对丰度 >= 0.0001
+#filtered_Tax <- filtered_Tax[rownames(filtered_ASV_Abu), ]
+
+
+##方式3：过滤总 reads 数低于 20 的 ASV
+#total_reads_per_asv <- rowSums(ASV_Abu)
+#filtered_ASV_Abu <- ASV_Abu[total_reads_per_asv >= 20, ]
+#filtered_Tax <- filtered_Tax[rownames(filtered_ASV_Abu), ]
+
+
+##方式4. 过滤出现 0 次数多于 13 次的 ASV
+#zero_count_per_asv <- rowSums(ASV_Abu == 0)
+#filtered_ASV_Abu <- ASV_Abu[zero_count_per_asv <= 13, ]##按照90%的出现频次
+#filtered_Tax <- filtered_Tax[rownames(filtered_ASV_Abu), ]
+
+##方式5. 过滤每个样本中相对丰度都低于 0.0001 的 ASV
+##ASV_sample_min_abundance <- apply(ASV_relative_abundance, 1, max)
+##filtered_ASV_Abu <- ASV_Abu[ASV_sample_min_abundance >= 0.0001, ]
+##filtered_Tax <- filtered_Tax[rownames(filtered_ASV_Abu), ]
+
+
+#--------------------未归类整理及最新命名替换---------------------#
+##将所有未归类的统一替换为uncl.
+# 定义需要替换的列
+columns_to_replace <- c("class", "order", "family", "genus", "species")
+
+# 替换值的正则表达式
+pattern <- "(?i)^(unassigned|unidentified|uncultured|unclassified|.*\\d.*|.*_.*)$"  # (?i)忽略大小写
+# 替换操作
+filtered_Tax<- filtered_Tax %>%
+  mutate(across(all_of(columns_to_replace), 
+                ~ ifelse(grepl(pattern, .), "uncl.", .)))
+unique(filtered_Tax$phylum)
+
+##一些常见的微生物分类更新且统一写法，用于后续门水平的组成柱状图分析
+#门级命名更改（如 Firmicutes → Bacillota, Bacteroidetes → Bacteroidota）。
+#属级重分类（如 Lactobacillus 被拆分为多个新属，Clostridium 的细化）。
+#病原菌分类调整（如 Clostridioides difficile）
+
+filtered_Tax$phylum <- replace(filtered_Tax$phylum, filtered_Tax$phylum == "Actinobacteria", "Actinobacteriota")
+filtered_Tax$phylum <- replace(filtered_Tax$phylum, filtered_Tax$phylum == "Bacteroidetes", "Bacteroidota")
+filtered_Tax$phylum <- replace(filtered_Tax$phylum, filtered_Tax$phylum == "Firmicutes", "Bacillota")
+filtered_Tax$phylum <- replace(filtered_Tax$phylum, filtered_Tax$phylum == "Fusobacteria ", "Fusobacteriota")
+filtered_Tax$phylum <- replace(filtered_Tax$phylum, filtered_Tax$phylum == "Verrucomicrobia", "Verrucomicrobiota")
+
+# 查看替换结果
+unique(filtered_Tax$phylum)
+
+#-----------对ASV进行重命名，ASV+数字+最低分类等级-----------------#
+# 分类等级顺序，从低到高
+taxonomy_levels <- c("genus", "family", "order", "class", "phylum")
+
+# 定义函数重新生成 ASVID
+generate_ASVID <- function(row, row_number) {
+  if (row$genus != "uncl.") {
+    # 如果 genus 不为 "uncl."，则直接使用 genus 名称
+    return(paste0("ASV", row_number, "_", row$genus))
+  }
+  
+  for (level in taxonomy_levels[-1]) {  # 从 family 开始检查
+    if (row[[level]] != "uncl.") {
+      prefix <- substr(level, 1, 1)  # 获取分类等级首字母小写
+      return(paste0("ASV", row_number, "_", prefix, "_", row[[level]]))
+    }
+  }
+  
+  # 如果所有分类都为 uncl.，默认命名为 ASV编号_uncl
+  return(paste0("ASV", row_number, "_uncl"))
+}
+
+# 应用函数生成新的 ASVID
+filtered_Tax$ASVID <- mapply(generate_ASVID, 
+                                  split(filtered_Tax, seq_len(nrow(filtered_Tax))), 
+                                  seq_len(nrow(filtered_Tax)))
+
+#更新 filtered_ASV_Abu 中的 ASVID
+filtered_ASV_Abu$ASVID <- filtered_Tax$ASVID
+
+
+#-----将导入代表序列FASTA文件合并到phyloseq对象，如果不需要序列信息，则不运行以下行---------#
+### 更新sequence_table 中的命名###
+# 提取FASTA序列ID（原始ASVID）
+###如果需要增加序列文件，则运行以下两行
+#fasta_file <- "otu.rep.seq.fasta"
+#seqs <- readDNAStringSet(fasta_file)
+#original_ASVIDs <- sapply(names(seqs), function(x) strsplit(x, " ")[[1]][1])
+
+# 创建映射表，将原ASVID与新ASVID对应
+#ASV_mapping <- setNames(filtered_Tax$ASVID, row.names(filtered_Tax))  # 使用New_ASVID作为新ASVID列
+
+# 替换FASTA文件中的原ASVID为新的ASVID
+#new_seq_names <- sapply(original_ASVIDs, function(asv) {
+ # if (asv %in% names(ASV_mapping)) {
+  #  return(ASV_mapping[asv])  # 用新ASVID替换
+  #} else {
+   # return(asv)  # 如果没有找到匹配的ASVID，则保持原名
+  #}
+#})
+
+# 将新的序列ID更新到FASTA序列中
+#names(seqs) <- new_seq_names
+
+# 将更新后的FASTA文件保存
+#writeFasta(seqs, file = "otu.rep.seq.renamed.fasta")
+
+# 检查更新后的FASTA序列
+#head(new_seq_names)
+
+```
+
+
+```{r phyloseq：导入丰度表，分类表和元数据表用于phyloseq, echo=FALSE}
+##准备好三个表：Abundance,taxon和分组及相关指标表metadata,https://joey711.github.io/phyloseq/merge.html
+#首先将三个表转换为矩阵
+
+# 确保Abundance的ASVID列作为行名
+rownames(filtered_ASV_Abu) <- filtered_ASV_Abu$ASVID
+filtered_ASV_Abu <- filtered_ASV_Abu %>%
+  select(-ASVID)#删除此列
+
+# 转换为数值型
+filtered_ASV_Abu[] <- apply(filtered_ASV_Abu, 2, as.numeric)
+filtered_ASV_Abu_with_id <- rownames_to_column(as.data.frame(filtered_ASV_Abu), var = "ASV_ID")
+
+# 创建子目录 
+dir.create("Renamed_table", showWarnings = FALSE)
+#write.csv(as.data.frame(filtered_ASV_Abu_with_id), file.path("Renamed_table", "filtered_ReASV_table.csv"), row.names=FALSE)
+##write.table(as.data.frame(filtered_ASV_Abu_with_id), file.path("Renamed_table", "filtered_ReASV_table.tsv"), sep = "\t", row.names = FALSE, quote = FALSE) #这行代码可以直接另存为tsv文件，可以直接用于linux的picrust运行，不需要先将csv转化为tsv
+
+
+#直接创建 otu_table 对象：
+otu_table_obj <- otu_table(as.matrix(filtered_ASV_Abu), taxa_are_rows = TRUE)
+str(otu_table_obj)
+
+## 删除 'Taxonomy' 列
+filtered_Tax1 <- filtered_Tax[, !(colnames(filtered_Tax) == "Taxonomy")]
+# 确保列名为标准分类等级
+colnames(filtered_Tax1) <- c("Kingdom", "Phylum", "Class", "Order", "Family", "Genus", "Species","ASVID")
+rownames(filtered_Tax1) <- filtered_Tax$ASVID
+filtered_Tax1 <- filtered_Tax1 %>%
+  select(-ASVID)#删除此列
+
+##去除genus这一列中的特殊符号
+filtered_Tax1$Genus <- gsub("\\[|\\]", "", filtered_Tax1$Genus)
+
+##保存重命名的taxa表格
+filtered_Tax1_with_id <- rownames_to_column(as.data.frame(filtered_Tax1), var = "ASVID")
+#write.csv(as.data.frame(filtered_Tax1_with_id), file.path("Renamed_table", "filtered_ReASV_Taxa.csv"), row.names=FALSE)
+
+
+
+# 创建 tax_table 对象
+taxonomy_table_obj <- tax_table(as.matrix(filtered_Tax1))
+
+##导入样本测量数据
+row.names(metadata)<-metadata$Sample
+##将所有分组信息都转化为因子
+metadata$Group=as.factor(metadata$Group)
+sample_data_obj <- sample_data(metadata)
+sample_names(sample_data_obj)
+
+# 创建phyloseq对象
+physeq_obj <- phyloseq(otu_table_obj, taxonomy_table_obj, sample_data_obj)
+
+# 检查phyloseq对象
+print(physeq_obj)
+summary(physeq_obj)
+
+#-----将导入代表序列FASTA文件合并到phyloseq对象，如果不需要序列信息，则不运行以下行---------#
+#  获取 FASTA 文件中的序列 ID 和序列内容
+#seq_names <- names(seqs)
+#sequences <- as.character(seqs)
+
+#  将 FASTA 序列添加到 phyloseq 对象
+#otu_names <- taxa_names(physeq_obj)
+
+# 提取与 phyloseq 对象中 OTU 对应的序列
+#matching_sequences <- sequences[match(otu_names, seq_names)]
+
+# 将序列设置为 DNAStringSet 格式
+#sequence_data <- DNAStringSet(matching_sequences)
+
+# 使用 refseq() 函数来更新 phyloseq 对象中的代表序列
+#physeq_obj <- phyloseq(otu_table(physeq_obj), sample_data(physeq_obj), tax_table(physeq_obj), refseq = sequence_data)
+
+# 查看 phyloseq 对象的所有内容和代表序列
+#physeq_obj
+
+
+#--------------------- 提取属水平的丰度数据-----------------#
+# 1. 汇总数据到属水平
+physeq_obj_genus <- tax_glom(physeq_obj, taxrank = "Genus")
+
+# 2. 提取丰度数据（OTU丰度表）
+abundance_genus <- otu_table(physeq_obj_genus)
+
+# 3. 将数据转换为数据框
+abundance_genus_df <- as.data.frame(as.matrix(abundance_genus))
+
+# 4. 导出到当前文件夹
+write.csv(abundance_genus_df, file = "genus_abundance.csv")
+
+```
+
+
+```{r 数据抽平于alpha和beta多样性,echo=False，include=FALSE}
+
+#----------自定义不同分组的颜色----------#
+GroupColor <- c ("Ctrl" = "#323232", "DSS" = "#9F0000", "Api" = "#000080", "Lut" = "#420257", "Kae" = "#8C4600", "Que" = "#056944")
+
+##对于已经抽平过的丰度表，不需要进行此chunk，直接跳过即可
+sample_sum_df <- data.frame(sum = sample_sums(physeq_obj))
+## Histogram of sample read counts
+ggplot(data=sample_sum_df, aes(x = sum)) + 
+  geom_histogram(color = "blue", fill = "indianred", binwidth = 1000) +
+  ggtitle("Distribution of sample sequencing depth") + 
+  xlab("Read counts")+
+  theme(axis.title.y = element_blank())
+## mean, max and min of sample read counts
+smin <- min(sample_sums(physeq_obj))
+smean <- mean(sample_sums(physeq_obj))
+smax <- max(sample_sums(physeq_obj))
+smed <-median(sample_sums(physeq_obj))
+## printing the results
+cat("The minimum sample read count is:",smin," ") 
+cat("The average sample read count is:",smean," ")
+cat("The maximum sample read count is:",smax," ")
+cat("The median sample read count is:",smed)
+
+set.seed(100)
+physeq_obj <- rarefy_even_depth(physeq_obj, sample.size=97861) #sample.size使用最小样品read count 
+#print(physeq_obj)
+```
+
+
+```{r alpha多样性的计算, echo=False}
+
+##去除在所有选择的组中丰度都为0的微生物
+physeq_obj <- prune_taxa(taxa_sums(physeq_obj) > 0, physeq_obj)
+print(physeq_obj)
+
+##如果选择需要分析的组别
+#physeq_obj <- physeq_obj %>%
+  #subset_samples(Group %in% c("Ctrl", "DSS", "Epi"))
+#print(physeq_obj)
+#physeq_obj <- prune_taxa(taxa_sums(physeq_obj) > 0, physeq_obj) ##去除在所有选择的组中丰度都为0的微生物
+#print(physeq_obj)
+
+
+## 生成多样性图
+alpha_meas = c("Shannon", "InvSimpson", "Chao1", "Observed") #Shannon,InvSimpson,Simpson,Chao1,ACE,Observed,Fisher,Brillouin,H_50
+alpha_meas1 = ("Shannon")
+
+# 计算alpha多样性指标，包括Shannon指数
+alpha_diversity <- estimate_richness(physeq_obj, measures = alpha_meas)
+# 将Shannon指数添加到 sample_data() 中
+sample_data(physeq_obj)$Shannon <- alpha_diversity$Shannon
+sample_data(physeq_obj)$InvSimpson <- alpha_diversity$InvSimpson
+
+sample_data(physeq_obj)$Chao1 <- alpha_diversity$Chao1
+sample_data(physeq_obj)$Observed <- alpha_diversity$Observed
+
+#将多样书数据保存到本地文件夹
+dir.create("alpha_diversity", showWarnings = FALSE)
+#write.csv(alpha_diversity, file.path("alpha_diversity", "alpha_index.csv"), row.names = TRUE)
+
+# 设置因子的顺序和颜色
+
+sample_data(physeq_obj)$Group <- factor(sample_data(physeq_obj)$Group, 
+                                                levels = c("Ctrl", "DSS","Api", "Lut" , "Kae", "Que"))
+p1 <- plot_richness(physeq_obj, x = "Group", measures = alpha_meas, color = "Group")
+# 移除多余的点
+p1$layers <- p1$layers[-2]
+
+# 添加箱线图和点图
+p1 <- p1 + 
+  geom_boxplot(width = 0.7, position = position_dodge2(preserve = "single")) +
+  geom_point(position = position_dodge(width = 0.5),size=1) +
+  scale_color_manual(values = GroupColor ) +  # 使用自定义颜色
+   labs(y = "Alpha Diversity Metric", x = "")+
+  theme(
+    axis.text.x = element_text(face = "bold", size = 7,angle = 45, hjust = 0.5), 
+    panel.spacing.x = unit(0, "mm"), 
+    legend.position = "none",
+    panel.background = element_blank(),  
+    panel.grid.major = element_line(color = "gray90", size = 0.25),   # 主网格线浅灰色
+    panel.grid.minor = element_line(color = "gray90", size = 0.25),  # 次网格线浅灰色
+    strip.background = element_rect(fill = "gray95", color = "gray60", size = 0.5), # 标题背景透明，深灰色边框
+    strip.text = element_text(size = 8, face = "bold"),  # 子图标题字体加粗
+    axis.line = element_line(color = "gray60", size = 0.5)
+  )
+
+print(p1)
+
+#ggsave(file.path("alpha_diversity", "Boxplot_4Index_3Group.tiff"), dpi=300, width = 12, height = 12, units = "cm")#save this plot 
+
+# 进行ANOVA分析并在图片上输出结果
+pDiv1 <- plot_anova_diversity(physeq_obj, 
+                              method = c("simpson", "shannon"), #Available methods are: richness”, “fisher”, “simpson”, “shannon”, “evenness”, “pd”
+                              grouping_column = "Group", 
+                              pValueCutoff = 0.05)+
+  scale_color_manual(values = GroupColor) +  # 设置分组颜色
+  theme(axis.text.x = element_text(angle = 45, hjust = 1))  # 调整x轴标签显示
+pDiv1
+# 指定要比较的组对
+group_comparisons <- list(c("DSS", "Ctrl"), c("DSS", "Api"), c("DSS", "Lut"), c("DSS", "Kae"), c("DSS", "Que"))# 你可以通过`pairwise.wilcox.test`函数在DSS与其他组之间做两两比较，并应用FDR校正
+
+comparison_results <- pairwise.wilcox.test(sample_data(physeq_obj)$Shannon, 
+                                           sample_data(physeq_obj)$Group, 
+                                           p.adjust.method = "fdr",
+                                           comparisons = group_comparisons)
+# 显示校正后的p值
+print(comparison_results)
+
+# 进行t检验，并进行FDR多重比较校正
+comparison_results <- pairwise.t.test(sample_data(physeq_obj)$Shannon, 
+                                      sample_data(physeq_obj)$Group, 
+                                      p.adjust.method = "fdr")
+
+# 显示校正后的p值
+print(comparison_results)
+
+# 可视化ANOVA结果
+pDiv1 + 
+  labs(y = "Alpha Diversity Metric", x = "", face = "bold") + 
+  theme(legend.title = element_blank(),
+        strip.text.x = element_text(size = 10, face = "bold"),
+        panel.spacing = unit(c(0.2), "lines"),
+        axis.text = element_text(face = "bold"))
+
+#ggsave (file.path("alpha_diversity", "Boxplot_3Group_sig0.05.tiff") ,dpi=300, width = 12, height = 15, units = "cm")#save this plot 
+
+```
+
+
+```{r 微生物组成分析(microeco), echo=FALSE}
+##参考的源代码https://mp.weixin.qq.com/s/QtuDUrkhQ-qTWvMbllcqFQ
+##tutorial https://chiliubio.github.io/microeco_tutorial/meconetcomp-package.html#network-topological-attributes-for-all-networks
+
+
+# 创建一个 microtable 类的对象。 
+OTU<-filtered_ASV_Abu
+tax<-filtered_Tax1
+
+#创建一个 microtable 类的对象
+dataset <- microtable$new(otu_table = OTU)
+class(dataset)
+
+dataset <- microtable$new(otu_table = OTU, sample_table = metadata,tax_table = tax)
+
+# 为了使 OTU 和示例信息在数据集对象中的所有文件中保持一致，我们使用 function 来修剪数据集。
+dataset$tidy_dataset()
+print(dataset)
+#使用 sample_sums（） 来检查每个样本中的序列数。
+dataset$sample_sums() %>% range
+
+# 执行该功能将微表对象中的所有基本数据保存到本地文件，包括特征丰度、元数据、分类表、系统发育树和代表性序列
+dataset$save_table(dirpath = "basic_files", sep = ",")
+
+# 然后计算每个分类等级的分类群相对丰度。
+dataset$cal_abund()
+class(dataset$taxa_abund)
+dataset$taxa_abund$Phylum[1:5, 1:5]
+
+# 保存
+dataset$save_abund(dirpath = "taxa_abund")
+
+# 保存
+dataset$save_abund(dirpath = "taxa_abund")
+Rel_abundance_Genus<-dataset$taxa_abund$Genus# 保存属水平的相对丰度
+write.csv(Rel_abundance_Genus, file.path("taxa_abund", "Rel_abundance_Genus.csv"), row.names = TRUE)
+
+
+
+###开始绘制组成图
+t1 <- trans_abund$new(dataset = dataset, taxrank = "Phylum")
+
+# #为避免门水平囊括污染或者非粪便来源菌，指定输出以下门丰度:Firmicutes(Bacillota),Bacteroidota，Proteobacteria,Actinobacteriota,Fusobacteriota,Verrucomicrobia 其余归为others.(源代码是输出Top8的门)
+t1$data_abund$Taxonomy <- ifelse(
+  t1$data_abund$Taxonomy %in% c("Actinobacteriota","Bacillota", "Bacteroidota", "Desulfobacterota","Fusobacteriota", "Proteobacteria", "Verrucomicrobiota"),
+  t1$data_abund$Taxonomy,
+  "others")
+
+
+# 筛选并按照指定顺序排列需要的组
+group_order <- c("Ctrl", "DSS","Api", "Lut" , "Kae", "Que")
+t1$data_abund <- t1$data_abund[t1$data_abund$Group %in% group_order, ]
+t1$data_abund$Group <- factor(t1$data_abund$Group, levels = group_order)
+
+
+# 绘图
+p1 <- t1$plot_bar(
+  facet = "Group",
+  ytitle_size = 12,
+  xtext_keep = FALSE,
+  legend_text_italic = FALSE,
+  color_values = RColorBrewer::brewer.pal(8, "Paired") #色卡参考网址 https://r-graph-gallery.com/38-rcolorbrewers-palettes.html
+) ##生成的图片中灰色部分为Others
+
+#输出图片并保存
+print(p1)
+dir.create("Compositional_Plot", showWarnings = FALSE)
+#ggsave(file.path("Compositional_Plot","phylum_facet.tiff"),dpi=300, width = 6, height = 4)
+
+#facet 参数通过提供具有多个元素的向量来支持两个或多个分面。
+#p2=t1$plot_bar(others_color = "grey70", facet = c("Group", "Type"), xtext_keep = FALSE, legend_text_italic = FALSE, barwidth = 1)
+#p2
+
+
+###物种组成冲击图绘制
+# 1. 设定需要的genus数量：冲积图也在带有 use_alluvium 参数的 plot_bar 函数中实现。
+t2 <- trans_abund$new(dataset = dataset, taxrank = "Genus", ntaxa = 15) #ntaxa=10可以按需更改为别的数字
+# 2. 将 `uncl.` 和其他非目标分类归为 "others"
+t2$data_abund$Taxonomy <- ifelse(
+  t2$data_abund$Taxonomy %in% c("uncl.", "others"),
+  "others",
+  t2$data_abund$Taxonomy)
+
+# 3. 按指定顺序排列样本分组，并将同一组样本放在一起
+group_order <- c("Ctrl", "DSS","Api", "Lut" , "Kae", "Que")
+t2$data_abund$Group <- factor(t2$data_abund$Group, levels = group_order)
+
+# 4. 绘图时应用颜色映射，并按照指定顺序显示样本
+p2 <- t2$plot_bar(
+  bar_full = FALSE,
+  use_alluvium = TRUE,
+  clustering = FALSE,  # 不需要聚类样本
+  xtext_angle = 45,
+  ytitle_size = 14,
+  xtext_size = 7,
+  legend_text_italic = TRUE,
+  color_values = RColorBrewer::brewer.pal(12, "Paired"))
+
+# 5. 调整样本排列顺序
+p2 <- p2 + scale_x_discrete(limits = unique(t2$data_abund$Sample[order(t2$data_abund$Group)]))
+# 输出图像
+print(p2)
+# 输出图像
+#ggsave(file.path("Compositional_Plot","top15_genus_alluvial.tiff"), p2, width = 8, height = 6)
+
+#属水平传统柱形图
+p2 <- t2$plot_bar(
+  facet = "Group",
+  ytitle_size = 12,
+  xtext_keep = FALSE,
+  xtext_angle = 45,
+    xtext_size = 8,
+  legend_text_italic = TRUE,
+  color_values = RColorBrewer::brewer.pal(12, "Paired") #色卡参考网址 https://r-graph-gallery.com/38-rcolorbrewers-palettes.html
+) ##生成的图片中灰色部分为Others
+p2
+# 输出图像
+#ggsave(file.path("Compositional_Plot","top15_genus_bar.tiff"), p2, width = 8, height = 6)
+
+
+
+###用不同组的平均值展示条形图
+# 创建 trans_abund 对象
+t3 <- trans_abund$new(dataset = dataset, taxrank = "Phylum", groupmean = "Group")
+
+# 将非目标门分类归为 "others"
+t3$data_abund$Taxonomy <- ifelse(
+  t3$data_abund$Taxonomy %in% c("Actinobacteriota","Bacillota", "Bacteroidota", "Desulfobacterota","Fusobacteriota", "Proteobacteria", "Verrucomicrobiota"), t3$data_abund$Taxonomy,"others")
+
+
+# 按给定顺序排列组别
+group_order <- c("Ctrl", "DSS", "Api", "Lut", "Kae", " Que")
+t3$data_abund$Group <- factor(t3$data_abund$Sample, levels = group_order)
+
+# 绘制柱状图
+p3 <- t3$plot_bar(
+  facet = "Group",
+  legend_text_italic = FALSE,
+  color_values = RColorBrewer::brewer.pal(8, "Paired") 
+ # ,coord_flip = TRUE   #运行此行代码则会实现坐标轴翻转
+  )
+p3<- p3+
+  theme(
+    axis.title.y = element_text(size = 12),   # 调整y轴标题大小
+    strip.text = element_blank(),              # 去掉分面标题
+    strip.background = element_blank(),             # 去掉分面背景
+    panel.spacing = unit(0, "lines")
+        # 去掉分面背景
+  )
+#输出并保存图片
+print(p3)
+#ggsave(file.path("Compositional_Plot","phylum_mean.tiff"), p3, width = 4, height =5)
+
+# 三元图可用于具有三个样本/组的情况。
+t3$plot_tern( color_values = RColorBrewer::brewer.pal(7, "Paired") )
+#ggsave(file.path("Compositional_Plot","top6_phylum_tern.tiff"), width = 5, height =4) ##每个数据点的位置表示它在三组间的比例，某个SASV距离A组很近，A组的比例较高。
+
+# 箱形图是直观显示每组丰度分布的绝佳方式。
+p4=t1$plot_box(group = "Group", xtext_angle = 30, color_values = GroupColor,  ytitle_size = 14,
+)+
+  theme(panel.background = element_rect(fill = "gray95"),  # 设置背景颜色
+            panel.grid.major = element_line(color = "white"),     # 调整网格线颜色
+            panel.grid.minor = element_blank())                  # 移除次要网格线
+
+print(p4)
+
+#ggsave(file.path("Compositional_Plot","phylum_box.tiff"), p4, width = 6, height = 8)
+
+
+#---------显示高丰度属的热图。属级别上显示20个分类群------------#
+
+#如果在属水平进行分析，加入以下步骤去除“uncl.”属水平的结果输出
+###如果在属水平进行分析，加入以下步骤去除“uncl.”属水平的结果输出
+tax_filtered <- tax[tax$Genus != "uncl.", ]  # 过滤掉属为 'uncl.' 的OTU
+OTU_filtered <- OTU[rownames(tax_filtered), ]  # 保留属于过滤后 tax_table 中的 OTU
+
+dataset_filtered <- microtable$new(sample_table = metadata, otu_table = OTU_filtered,tax_table = tax_filtered)
+dataset_filtered$tidy_dataset()##修剪数据集
+
+#开始分析
+t5 <- trans_abund$new(dataset = dataset_filtered, taxrank = "Genus", ntaxa = 20)
+t5$data_abund <- t5$data_abund[t5$data_abund$Group %in% group_order, ] #如果不是选择部分分组作图，则不需要运行此行()
+
+t5$data_abund$Group <- factor(t5$data_abund$Group, levels = group_order)
+
+p5 <- t5$plot_heatmap(facet = "Group", xtext_keep = FALSE, withmargin = FALSE, plot_breaks = c(0.01, 0.1, 1, 10))+ theme(axis.text.y = element_text(face = 'italic'))
+print(p5)
+
+#ggsave(file.path("Compositional_Plot", "top20_genus_heatmap.tiff" ), p5, width = 7, height = 6)
+
+
+# 折线图对于显示分类群随时间、空间或其他梯度的丰度变化非常有用。
+p6=t3$plot_line(position = position_dodge(0.3), xtext_angle = 0,  ytitle_size = 14, color_values = RColorBrewer::brewer.pal(6, "Paired") )+
+  theme(panel.background = element_rect(fill = "gray95"))
+print(p6)
+#ggsave(file.path("Compositional_Plot","phylum_line.tiff" ), p6, width = 6, height = 5)
+
+
+#门水平甜甜圈图的每组平均值组成
+
+p7=t3$plot_donut(label = FALSE,
+                 #facet_nrow = 2, 可以设置分几行显示
+                 color_values = RColorBrewer::brewer.pal(7, "Paired") ) 
+print(p7)
+
+#ggsave(file.path("Compositional_Plot","phylum_donut.tiff"), p7, width = 6, height = 5)
+
+
+# 圆环图和雷达图是从 v0.17.0 开始实现的。请按照步骤安装依赖包。
+
+
+t8 <- trans_abund$new(dataset = dataset, taxrank = "Phylum", ntaxa=5, groupmean = "Group")##Top6的微生物
+
+p8 <- t8$plot_radar(
+  values.radar = c("0%", "10%", "50%"),
+  color_values = RColorBrewer::brewer.pal(7, "Paired"),
+  grid.min = 0, grid.mid = 0.25, grid.max = 0.5)
+
+print(p8)
+#ggsave(file.path("Compositional_Plot", "top6_phylum_radar.tiff"), p8, width = 10, height = 4)
+
+
+###当需要在条形图中显示两个层次的分层丰度数据时，可以使用嵌套图例。
+# 需要 ggnested 包
+t9 <- trans_abund$new(dataset = dataset, taxrank = "Class", ntaxa =20, high_level = "Phylum", delete_taxonomy_prefix = FALSE)
+
+group_order <- c("Ctrl", "DSS", "Epi")
+t9$data_abund <- t9$data_abund[t9$data_abund$Group %in% group_order, ]
+
+
+p9=t9$plot_bar(ggnested = TRUE, facet = "Group",ytitle_size = 14,color_values = RColorBrewer::brewer.pal(12, "Paired"))+#双因素情况参数调整为facet = c("Group", "Type")
+  theme(axis.text.x = element_blank(),
+        axis.ticks.x = element_blank())
+
+print(p9)
+#ggsave(file.path("Compositional_Plot", "top20_genus_in_Class.tiff"  ), p9,width = 8, height = 6)
+
+# 固定每个门中的亚纲数量
+t10 <- trans_abund$new(dataset = dataset, taxrank = "Class", ntaxa = 30, show = 0, high_level = "Phylum", high_level_fix_nsub = 5)
+group_order <- c("Ctrl", "DSS", "Api")
+t10$data_abund <- t10$data_abund[t10$data_abund$Group %in% group_order, ]
+t10$data_abund$Group <- factor(t10$data_abund$Group, levels = group_order)
+
+t10$plot_bar(ggnested = TRUE, xtext_angle = 30, facet = "Group")
+t10$plot_bar(ggnested = TRUE, xtext_angle = 0, facet = "Group", coord_flip = TRUE)
+
+p10=t10$plot_bar(ggnested = TRUE, facet = "Group", xtext_angle = 30)+#
+  theme(axis.text.x = element_blank(),
+        axis.ticks.x = element_blank())
+print(p10)
+
+```
+
+
+```{r 物种组成/OTU Circos弦图, echo=FALSE}
+#原参考代码 https://mp.weixin.qq.com/s/wyBdWl0Ss8JHijO6joO2ig
+##chordDiagram的使用说明：https://jokergoo.github.io/circlize_book/book/introduction.html
+#其他弦图参考代码：https://mp.weixin.qq.com/s/gz9Q-ohIElPS53tTOijnGg
+
+
+##导入ASV丰度数据，但是需要将样本名改成对应分组名
+data <- filtered_ASV_Abu##也可使用不同分类等级的丰度表
+
+# 计算每一行的和并按降序排列
+data$sum <- rowSums(data)
+data1 <- data[order(data$sum, decreasing = TRUE), ]
+
+# 删除sum列
+data1 <- data1[, -37] ##data1一共多少列，取1：（n-1)列
+
+
+# 按行计算指定列的平均值
+data1$Ctrl <- apply(data1[, 1:6], 1, mean) #取该组的对应列计算均值
+data1$DSS<- apply(data1[, 7:12], 1, mean)
+data1$Api <- apply(data1[, 13:18], 1, mean)
+data1$Lut <- apply(data1[, 19:24], 1, mean)
+data1$Kae <- apply(data1[, 25:30], 1, mean)
+data1$Que <- apply(data1[, 31:36], 1, mean)
+
+
+
+# 提取平均值列到新的数据集
+data2 <- data1[, 37:42] #查看data1列数，提取最后的均值列（n组样品，则是最后n列）
+# 计算丰富度排名前10的物种的相对丰度
+data3 <- data2[1:10, ] / apply(data2, 2, sum)
+
+# 计算剩下物种的总丰度并合并数据
+data4 <- 1 - apply(data3, 2, sum)
+data3 <- rbind(data3, data4)
+rownames(data3)[nrow(data3)] <- "Others"# 修改最后一行行名others
+data3 <- as.matrix(data3)
+
+# 检查数据
+print(row.names(data3))
+print(colnames(data3))
+print(apply(data3, 2, sum))
+      
+ # 先画一个最基本的图
+chordDiagram(data3)
+
+# 继续美化
+# 继续美化
+#mycolor = pal_d3("category20",alpha = 1)(15)
+#mycolor
+#cols = mycolor[c(1:8,12,13:14)] 使用配色版或者下面的手动设置颜色
+rownames(data3)
+
+# 设置分组与ASV颜色
+grid.col = c("Ctrl" = "#323232", "DSS" = "#9F0000", "Api" = "#000080", "Lut" = "#420257", "Kae" = "#8C4600", "Que" = "#056944",
+             ASV1_Akkermansia="#8DD3C7", ASV2_Turicibacter ="#BEBADA" , ASV4_f_Muribaculaceae= '#009933',
+             ASV3_Bacteroides ="#FF7F00" ,ASV5_f_Muribaculaceae= '#CC3366',
+             ASV6_f_Muribaculaceae= '#c5c5f2', ASV8_Parabacteroides = "#FB8072",
+             ASV7_Ligilactobacillus ="#F781BF", ASV9_f_Lachnospiraceae = "#80B1D3",
+             ASV18_f_Rikenellaceae ="#A65628" ,Others="#A4566980" )
+
+# 绘图并保存
+
+#tiff(file.path("Compositional_Plot", "ASV_3group_Circos_V1.tiff"), units="in",width = 15, height = 9, res = 300) #设置图片大小和分辨率 
+
+chordDiagram(data3,  grid.col = grid.col,
+             column.col = grid.col, directional = -1,transparency = 0.7,
+  annotationTrack = c("grid"))# directional=1或-1 可在vector与links之间再加一层扇形
+
+
+circos.trackPlotRegion(
+  track.index = 1,  # 选择第一个轨道
+  panel.fun = function(x, y) {
+    # 获取当前扇区的名称
+    sector.name <- get.cell.meta.data("sector.index")
+    # 在每个扇区上绘制坐标轴并统一设置字体大小
+    circos.axis(
+      labels.cex = 0.8,  # 调整字体大小
+      labels.font = 2,   # 设置为加粗字体/正常字体，1正常， 2加粗，3斜体
+      direction = "outside",  # 设置坐标轴方向
+      major.at = seq(0, 4, by = 0.2)  # 设置坐标轴的刻度
+    )
+  }
+)
+
+# 手动清除 ASV 标签并调整扇区名称
+circos.track(
+  track.index = 1, 
+  panel.fun = function(x, y) {
+    sector.name <- get.cell.meta.data("sector.index") # 获取扇区名称
+    if (!sector.name %in% c("Ctrl", "DSS", "Api", "Lut", "Kae", "Que","Others")) { # 仅保留分组标签，跳过 ASV
+      return()
+    }
+    circos.text(
+      x = mean(get.cell.meta.data("xlim")), 
+      y = get.cell.meta.data("ylim")[2] + 0.1, 
+      labels = sector.name, 
+      facing = "bending.inside", 
+      cex = 1.4, # 调整字体大小
+      adj = c(0.5,-1.0)# 文字对齐方式
+    )
+  }
+)
+
+
+# 将上一步ASV颜色复制
+legend.col = c(ASV1_Akkermansia="#8DD3C7", ASV2_Turicibacter ="#BEBADA" , ASV4_f_Muribaculaceae= '#009933',ASV3_Bacteroides ="#FF7F00" ,ASV5_f_Muribaculaceae= '#CC3366',
+             ASV6_f_Muribaculaceae= '#c5c5f2', ASV8_Parabacteroides = "#FB8072",
+             ASV7_Ligilactobacillus ="#F781BF", ASV9_f_Lachnospiraceae = "#80B1D3",
+             ASV18_f_Rikenellaceae ="#A65628" ,Others="#A4566980" )
+legend = legend(x=1.1,y=0,
+                title="ASV ",title.adj=0 ,  
+                bty='n',  
+                c("ASV1_Akkermansia","ASV2_Turicibacter","ASV4_f_Muribaculaceae", 
+                  "ASV3_Bacteroides","ASV5_f_Muribaculaceae","ASV6_f_Muribaculaceae",  
+                  "ASV8_Parabacteroides","ASV7_Ligilactobacillus",
+                  "ASV9_f_Lachnospiraceae","ASV18_f_Rikenellaceae","Others"),   
+                pch=c(16),# 16圆，24三角
+                col=legend.col,  
+                cex=1.2,# 字体大小调整
+                pt.cex=2, #legend中的大小 
+                ncol = 1,xpd=T) 
+#dev.off()
+
+
+#-----------------继续对上面图片进行优化，使得ASVlabel外扩排列在圆形周边而不是legend--------#
+
+#设置图片大小和分辨率 
+#tiff(file.path("Compositional_Plot", "ASV_3group_Circos_V2.tiff"), width = 21, height = 15,res = 450,units = "cm") #设置图片大小和分辨率 
+#pdf(file.path("Compositional_Plot", "ASV_3group_Circos_V2.pdf"), width = 8.5, height = 6) 
+
+circos.par(
+  start.degree = 60,  # 设置图形起始角度
+  gap.degree = 2)
+
+chordDiagram(data3,  grid.col = grid.col,
+             column.col = grid.col, directional = -1,transparency = 0.7,
+  annotationTrack = c("grid"))# directional=1或-1 可在vector与links之间再加一层扇形
+
+
+circos.trackPlotRegion(
+  track.index = 1,  # 选择第一个轨道
+  panel.fun = function(x, y) {
+    # 获取当前扇区的名称
+    sector.name <- get.cell.meta.data("sector.index")
+    # 在每个扇区上绘制坐标轴并统一设置字体大小
+    circos.axis(
+      labels.cex = 0.6,  # 调整字体大小
+      labels.font = 1,   # 设置为加粗字体/正常字体，1正常， 2加粗，3斜体
+      direction = "outside",  # 设置坐标轴方向
+      major.at = seq(0, 4, by = 0.2)  # 设置坐标轴的刻度
+    )
+  },
+    ylim = c(0, 4)  # 扩展 y 范围，增加图形的空间
+)
+
+# 手动清除 ASV 标签并调整扇区名称
+circos.track(
+  track.index = 1, 
+  panel.fun = function(x, y) {
+    sector.name <- get.cell.meta.data("sector.index") # 获取扇区名称
+    if (!sector.name %in% c("Ctrl", "DSS", "Api", "Lut", "Kae", "Que","Others")) { # 仅保留分组标签，跳过 ASV
+      return()
+    }
+    circos.text(
+      x = mean(get.cell.meta.data("xlim")), 
+      y = get.cell.meta.data("ylim")[2] + 0.1, 
+      labels = sector.name, 
+      facing = "bending.inside", 
+      cex = 0.8, # 调整字体大小
+      adj = c(0.5,1.0)# 文字对齐方式
+    )
+  }
+)
+
+# 加上 ASV 标签并调整文字方向和大小
+circos.track(
+  track.index = 1, 
+  panel.fun = function(x, y) {
+    sector.name <- get.cell.meta.data("sector.index") # 获取扇区名称
+    if (sector.name %in% c("Ctrl", "DSS", "Api", "Lut", "Kae", "Que","Others")) { # 仅保留分组标签，跳过 ASV
+      return()
+    }
+    circos.text(
+      x = mean(get.cell.meta.data("xlim")), 
+      y = get.cell.meta.data("ylim")[2] + 0.1, 
+      labels = sector.name, 
+      facing = "clockwise", 
+      cex = 0.7, # 调整字体大小
+      adj = c(-0.15,0.5)# 文字对齐方式
+    )
+  }
+)
+
+
+#dev.off()
+```
+
+
+```{r 共有物种分析：韦恩图和upset图, echo=FALSE}
+# 提取分组信息（以下韦恩图代码只适配四个组的图形）
+target_groups <- c("Ctrl", "DSS", "Api", "Lut", "Kae", "Que")
+
+# 创建 ASV 的列表，仅针对目标组
+venn_list <- lapply(target_groups, function(group) {
+  # 获取当前组的样本名
+  group_samples <- metadata[metadata[, 2] == group, 1]
+  # 筛选这些样本中丰度大于 0 的 ASV
+  asv_present <- rownames(filtered_ASV_Abu)[apply(filtered_ASV_Abu[, group_samples, drop = FALSE], 1, sum) > 0]
+  return(asv_present)
+})
+names(venn_list) <- target_groups 
+
+# 绘制韦恩图
+p11<-ggvenn(
+  venn_list,
+  show_elements = FALSE,
+  fill_color = unname(GroupColor ),  # 提取颜色值
+  fill_alpha = 0.3,
+  stroke_color = "grey80",
+  stroke_size = 0.5,
+  set_name_color = "#161515",
+  set_name_size = 6,
+  text_color = "grey30",
+  text_size = 5)  # 调整边框线宽
+  
+print(p11)
+
+# 创建子目录 
+dir.create("Shared_composition", showWarnings = FALSE)
+#ggsave(file.path("Shared_composition", "Venn.tiff"  ), p11,width = 6, height = 6)
+
+###组别较多的情况，则绘制upset图
+# 提取组名
+group_names <- unique(metadata[, 2])  # 假设 metadata 的第二列为分组信息
+##如果只需要提取特定组别进行绘图,并把下面的组名group_samples替换成target_groups
+#target_groups <- c("Ctrl", "DSS", "Epi")
+
+
+# 创建 ASV 的列表，仅针对每个组
+asv_list <- lapply(group_names, function(group) {
+  # 获取当前组的样本名
+  group_samples <- metadata[metadata[, 2] == group, 1]
+  # 筛选这些样本中丰度大于 0 的 ASV
+  asv_present <- rownames(filtered_ASV_Abu)[apply(filtered_ASV_Abu[, group_samples, drop = FALSE], 1, sum) > 0]
+  return(asv_present)
+})
+names(asv_list) <- group_names  # 给列表命名为组名
+# 指定颜色
+
+# 转换列表为 UpSetR 支持的格式
+upset_data <- fromList(asv_list)
+
+# 绘制 UpSet 图
+p12<-upset(
+  upset_data,
+  nintersects = 15,
+  nsets = length(group_names),  # 显示所有 7 个组
+  keep.order = TRUE,            # 按照输入顺序排列集合
+  number.angles = 0,            # 交互集合柱状图的柱标倾角
+  point.size = 2,               # 图中点的大小
+  line.size = 1,                # 图中连接线粗细
+  mainbar.y.label = "Intersection size",  # 主条状图的 Y 轴标签
+  main.bar.color = 'black',     # 主条状图的颜色
+  matrix.color = "black",       # 矩阵点的颜色
+  sets.x.label = "Set size",    # 集合柱状图的 X 轴标签
+  sets.bar.color = GroupColor,   # 集合柱状图的颜色
+  mb.ratio = c(0.7, 0.3),       # 主条状图和矩阵的高度比例
+  order.by = "freq",            # 按频率排序
+  #text.scale = c(1.5, 1.5, 1.5, 1.5, 1.5, 1.5),  # 调整文本大小
+  shade.color = "red"           # 阴影颜色
+ #特别关注的交集，也可以使用queries参数将其凸显出来。
+   ,queries=list(
+      list(query=intersects,params=list("Api", "Lut", "Kae", "Que"),color="#3daeb7",active=T),
+      list(query=intersects,params=list("DSS","Api", "Lut", "Kae", "Que"),color="#7A67EE",active=T),
+      list(query=intersects,params=list("Ctrl","DSS","Api", "Lut", "Kae","Que"),color="#1868b2",active=T),
+      list(query=intersects,params=list("Ctrl","Api", "Lut", "Kae", "Que"),color="#EE799F",active=T))
+ )
+
+
+# 使用 tiff() 函数保存图像为 .tif 格式
+#tiff(file.path("Shared_composition", "Upset_3group.tiff") , width = 1500, height = 1200, res = 300)  # 设置图片大小和分辨率
+print(p12)  # 绘制图形
+#dev.off()  # 关闭设备，保存文件
+```
+
+
+```{r beta多样性(PCoA和NMDS),e=FALSE}
+# 1. 转置数据框
+transposed_data <- t(filtered_ASV_Abu)
+
+# 2. 计算Bray-Curtis和Jaccard距离矩阵
+bray <- vegdist(transposed_data, method = 'bray')
+bray <- as.matrix(bray)
+jaccard <- vegdist(transposed_data, method = 'jaccard')
+jaccard <- as.matrix(jaccard)
+
+# 创建子目录 
+dir.create("Beta_diversity", showWarnings = FALSE)
+
+write.table(bray, file.path("Beta_diversity", "bray-crutis.csv" ), sep = ",", col.names = TRUE, row.names = FALSE, quote = FALSE)
+
+write.table(jaccard,  file.path("Beta_diversity", "jaccard.csv" ), sep = ",", col.names = TRUE, row.names = FALSE, quote = FALSE)
+
+# 3. PCoA分析
+pcoa <- cmdscale(bray, k = 3, eig = T)
+
+# 4. 提取PCoA坐标
+pcoa_data <- data.frame(pcoa$points)
+pcoa_data$Sample_ID <- rownames(pcoa_data)
+names(pcoa_data)[1:3] <- paste0("PCoA", 1:3)
+
+# 5. 计算特征值比例
+eig = pcoa$eig
+eig_percent <- round(eig / sum(eig) * 100, 1)
+
+# 6. 合并分组信息
+Group <- metadata[, c("Sample", "Group")]
+pcoa_result <- merge(pcoa_data, Group, by.x = "Sample_ID", by.y = "Sample")
+
+# 7. 进行PERMANOVA分析
+dune.div <- adonis2(transposed_data ~ Group, data = pcoa_result, permutations = 999, method = "bray")
+dune_adonis <- paste0("adonis R2: ", round(dune.div$R2, 2), "; P-value: ", dune.div$`Pr(>F)`)
+
+
+## 设置分组因子顺序 
+pcoa_result$Group <- factor(pcoa_result$Group, levels = c("Ctrl", "DSS", "Api", "Lut", "Kae", "Que"))
+pcoa_result <- pcoa_result[!is.na(pcoa_result$Group), ]##如果要显示所有组别的结果，此行不运行
+
+
+# 9. 绘制Bray_PCoA图
+p14 <- ggplot(pcoa_result, aes(x = PCoA1, y = PCoA2, color = Group)) +
+  geom_point(aes(color = Group), size = 3, alpha = 0.6, shape = 16) +
+  labs(x = paste("PCoA 1 (", eig_percent[1], "%)", sep = ""),
+       y = paste("PCoA 2 (", eig_percent[2], "%)", sep = ""),
+       caption = dune_adonis) +
+  scale_colour_manual(values = GroupColor) +
+  theme(legend.position.inside = c(0.90,0.15),
+        legend.title = element_blank(),
+        legend.text = element_text(size = 14), # 图例文字字体大小
+        panel.grid = element_blank(),plot.title=element_text(hjust=0),panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(),
+        panel.background = element_rect(color = 'black', fill = 'transparent'),
+        axis.text = element_text(color = "black",size=16),
+        axis.title = element_text(size = 18), # 标题字体大小,或用axis.text.x和.y分别设置
+        plot.caption = element_text(size = 14, face = "italic") # 图说明
+        )+
+  geom_hline(aes(yintercept=0), colour="#BEBEBE", linetype="dashed")+
+  geom_vline(aes(xintercept=0), colour="#BEBEBE", linetype="dashed")
+
+p14
+
+# 添加置信椭圆
+p14 = p14 + stat_ellipse(data=pcoa_result, 
+               geom = "polygon", 
+               level=0.9, 
+               linetype = 2, 
+               linewidth=0.5, 
+               aes(fill=Group), 
+               alpha=0.3, 
+               show.legend = T) +
+  scale_fill_manual(values = GroupColor) + 
+  theme(legend.position = c(0.1, 0.15)) # 这里添加或修改颜色
+p14
+
+# 添加边缘的密度图
+# 指定图形的宽度、高度和分辨率
+#tiff(file.path("Beta_diversity", "bray_pcoa_boxplot.tiff"), width=8, height=8, res=300, units="in") 
+ggMarginal(
+  p14,
+  type =c('boxplot'),#可选density或者boxplot
+  margins = 'both',
+  size = 8,
+  groupColour = F,
+  groupFill = T
+) 
+#dev.off()
+
+#tiff(file.path("Beta_diversity", "bray_pcoa_density.tiff"),width=8, height=8, res=300, units="in") 
+ggMarginal(
+  p14,
+  type =c('density'),#可选density或者boxplot
+  margins = 'both',
+  size = 8,
+  groupColour = F,
+  groupFill = T
+) 
+#dev.off()
+
+
+###同上的方法，计算bray_NMDS
+# NMDS排序，定义3个维度
+nmds <- metaMDS(bray, k = 3)
+
+# 应力函数值，一般不大于 0.2 为合理
+stress=round(nmds$stress, 3)
+stress
+# 样方得分
+nmds_dis<- data.frame(nmds$points)
+#NMDS 评估，拟合 R2 越大越合理；
+#检查观测值非相似性与排序距离之间的关系——没有点分布在线段较远位置表示该数据可以使用NMDS分析
+stressplot(nmds)
+
+# 提取列名，便于后面操作。
+nmds_dis$Sample_ID <- rownames(nmds_dis)
+
+# PCoA值和物种表合并
+nmds_result <- merge(nmds_dis, Group, by.x = "Sample_ID", by.y = "Sample")
+
+
+## 设置分组因子顺序 
+nmds_result$Group <- factor(nmds_result$Group, levels = c("Ctrl", "DSS", "Api", "Lut", "Kae", "Que"))
+nmds_result <- nmds_result[!is.na(nmds_result$Group), ]##如果要显示所有组别的结果，此行不运行
+
+p15 <- ggplot(data = nmds_result, aes(x=MDS1, y=MDS2, color=Group)) +
+  geom_point(aes(color=Group),size=3,alpha=0.6,shape=16)+
+  labs(x=paste("NMDS 1"),
+       y=paste("NMDS 2"),
+       caption= paste('Stress =', stress))  +# 也可用title、caption
+  scale_colour_manual(values = GroupColor)+
+  theme(legend.position = c(0.90,0.85),
+        legend.title = element_blank(),
+        legend.text = element_text(size = 14), # 图例文字字体大小
+        panel.grid = element_blank(),plot.title=element_text(hjust=0),panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(),
+        panel.background = element_rect(color = 'black', fill = 'transparent'),
+        axis.text = element_text(color = "black",size=16),
+        axis.title = element_text(size = 18), # 标题字体大小,或用axis.text.x和.y分别设置
+        plot.caption = element_text(size = 14, face = "italic") # 图说明
+        )+
+  geom_hline(aes(yintercept=0), colour="#BEBEBE", linetype="dashed")+
+  geom_vline(aes(xintercept=0), colour="#BEBEBE", linetype="dashed")
+
+p15
+
+# 继续优化NMDS图:添加置信椭圆
+
+p15 = p15 + stat_ellipse(data=nmds_result, 
+                     geom = "polygon", 
+                     level=0.9, ##调节置信椭圆的区域
+                     linetype = 2, 
+                     linewidth=0.5, 
+                     aes(fill=Group), 
+                     alpha=0.3, 
+                     show.legend = T) +
+  scale_fill_manual(values = GroupColor) +  # 这里添加或修改颜色
+  theme(legend.position = c(0.1, 0.85)) 
+
+p15
+#tiff(file.path("Beta_diversity","bray_NMDS_box.tiff" ), width=8, height=8, res=300, units="in") 
+ggMarginal(
+  p15,
+  type =c('boxplot'),
+  margins = 'both',
+  size = 8,
+  groupColour = F,
+  groupFill = T
+) 
+#dev.off()
+
+
+#tiff(file.path("Beta_diversity","bray_NMDS_density.tiff" ), width=8, height=8, res=300, units="in") 
+ggMarginal(
+  p15,
+  type =c('density'),
+  margins = 'both',
+  size = 8,
+  groupColour = F,
+  groupFill = T
+) 
+#dev.off()
+
+
+#------------进行jaccard的PCoA和NMDS的计算和绘图,和以上完全一致，只需要在计算
+# 3. PCoA分析
+pcoa <- cmdscale(jaccard, k = 3, eig = T)
+
+# 4. 提取PCoA坐标
+pcoa_data <- data.frame(pcoa$points)
+pcoa_data$Sample_ID <- rownames(pcoa_data)
+names(pcoa_data)[1:3] <- paste0("PCoA", 1:3)
+
+# 5. 计算特征值比例
+eig = pcoa$eig
+eig_percent <- round(eig / sum(eig) * 100, 1)
+
+# 6. 合并分组信息
+Group <- metadata[, c("Sample", "Group")]
+pcoa_result <- merge(pcoa_data, Group, by.x = "Sample_ID", by.y = "Sample")
+
+# 7. 进行PERMANOVA分析
+dune.div <- adonis2(transposed_data ~ Group, data = pcoa_result, permutations = 999, method = "jaccard")
+dune_adonis <- paste0("adonis R2: ", round(dune.div$R2, 2), "; P-value: ", dune.div$`Pr(>F)`)
+
+## 设置分组因子顺序 
+pcoa_result$Group <- factor(pcoa_result$Group, levels = c("Ctrl", "DSS", "Api", "Lut", "Kae", "Que"))
+pcoa_result <- pcoa_result[!is.na(pcoa_result$Group), ]##如果要显示所有组别的结果，此行不运行
+
+
+# 9. 绘制jaccard_PCoA图
+p16 <- ggplot(pcoa_result, aes(x = PCoA1, y = PCoA2, color = Group)) +
+  geom_point(aes(color = Group), size = 3, alpha = 0.6, shape = 16) +
+  labs(x = paste("PCoA 1 (", eig_percent[1], "%)", sep = ""),
+       y = paste("PCoA 2 (", eig_percent[2], "%)", sep = ""),
+       caption = dune_adonis) +
+  scale_colour_manual(values = GroupColor) +
+  theme(legend.position = c(0.90,0.1),
+        legend.title = element_blank(),
+        legend.text = element_text(size = 14), # 图例文字字体大小
+        panel.grid = element_blank(),plot.title=element_text(hjust=0),panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(),
+        panel.background = element_rect(color = 'black', fill = 'transparent'),
+        axis.text = element_text(color = "black",size=16),
+        axis.title = element_text(size = 18), # 标题字体大小,或用axis.text.x和.y分别设置
+        plot.caption = element_text(size = 14, face = "italic") # 图说明
+        )+
+  geom_hline(aes(yintercept=0), colour="#BEBEBE", linetype="dashed")+
+  geom_vline(aes(xintercept=0), colour="#BEBEBE", linetype="dashed")
+
+p16
+
+# 添加置信椭圆
+p16 = p16 + stat_ellipse(data=pcoa_result, 
+               geom = "polygon", 
+               level=0.9, 
+               linetype = 2, 
+               linewidth=0.5, 
+               aes(fill=Group), 
+               alpha=0.3, 
+               show.legend = T) +
+  scale_fill_manual(values = GroupColor) + 
+  theme(legend.position = c(0.9, 0.85)) # 这里添加或修改颜色
+p16
+
+# 添加边缘的密度图
+# 指定图形的宽度、高度和分辨率
+#tiff(file.path("Beta_diversity", "jaccard_pcoa_boxplot.tif"), width=8, height=8, res=300, units="in") 
+ggMarginal(
+  p16,
+  type =c('boxplot'),#可选density或者boxplot
+  margins = 'both',
+  size = 8,
+  groupColour = F,
+  groupFill = T
+) 
+#dev.off()
+
+#tiff(file.path("Beta_diversity", "jaccard_pcoa_density.tiff" ), width=8, height=8, res=300, units="in")
+ggMarginal(
+  p16,
+  type =c('density'),#可选density或者boxplot
+  margins = 'both',
+  size = 8,
+  groupColour = F,
+  groupFill = T
+) 
+#dev.off()
+
+
+###同上的方法，计算jaccard_NMDS
+# NMDS排序，定义3个维度
+nmds <- metaMDS(jaccard, k = 3)
+
+# 应力函数值，一般不大于 0.2 为合理
+stress=round(nmds$stress, 3)
+stress
+# 样方得分
+nmds_dis<- data.frame(nmds$points)
+#NMDS 评估，拟合 R2 越大越合理；
+#检查观测值非相似性与排序距离之间的关系——没有点分布在线段较远位置表示该数据可以使用NMDS分析
+stressplot(nmds)
+
+# 提取列名，便于后面操作。
+nmds_dis$Sample_ID <- rownames(nmds_dis)
+
+# PCoA值和物种表合并
+nmds_result <- merge(nmds_dis, Group, by.x = "Sample_ID", by.y = "Sample")
+
+
+## 设置分组因子顺序 
+nmds_result$Group <- factor(nmds_result$Group, levels = c("Ctrl", "DSS", "Api", "Lut", "Kae", "Que"))
+nmds_result <- nmds_result[!is.na(nmds_result$Group), ]##如果要显示所有组别的结果，此行不运行
+
+p17 <- ggplot(data = nmds_result, aes(x=MDS1, y=MDS2, color=Group)) +
+  geom_point(aes(color=Group),size=3,alpha=0.6,shape=16)+
+  labs(x=paste("NMDS 1"),
+       y=paste("NMDS 2"),
+       caption= paste('Stress =', stress))  +# 也可用title、caption
+  scale_colour_manual(values = GroupColor)+
+  theme(legend.position = c(0.90,0.85),
+        legend.title = element_blank(),
+        legend.text = element_text(size = 14), # 图例文字字体大小
+        panel.grid = element_blank(),plot.title=element_text(hjust=0),panel.grid.major = element_blank(), 
+        panel.grid.minor = element_blank(),
+        panel.background = element_rect(color = 'black', fill = 'transparent'),
+        axis.text = element_text(color = "black",size=16),
+        axis.title = element_text(size = 18), # 标题字体大小,或用axis.text.x和.y分别设置
+        plot.caption = element_text(size = 14, face = "italic") # 图说明
+        )+
+  geom_hline(aes(yintercept=0), colour="#BEBEBE", linetype="dashed")+
+  geom_vline(aes(xintercept=0), colour="#BEBEBE", linetype="dashed")
+
+p17
+
+# 继续优化NMDS图:添加置信椭圆
+
+p17 = p17 + stat_ellipse(data=nmds_result, 
+                     geom = "polygon", 
+                     level=0.9, ##调节置信椭圆的区域
+                     linetype = 2, 
+                     linewidth=0.5, 
+                     aes(fill=Group), 
+                     alpha=0.3, 
+                     show.legend = T) +
+  scale_fill_manual(values = GroupColor) +  # 这里添加或修改颜色
+  theme(legend.position = c(0.1, 0.15)) 
+
+p17
+#tiff(file.path("Beta_diversity","jaccard_NMDS_box.tiff" ), width=8, height=8, res=300, units="in") 
+ggMarginal(
+  p17,
+  type =c('boxplot'),
+  margins = 'both',
+  size = 8,
+  groupColour = F,
+  groupFill = T
+) 
+#dev.off()
+
+
+#tiff(file.path("Beta_diversity", "jaccard_NMDS_density.tiff"), width=8, height=8, res=300, units="in") 
+ggMarginal(
+  p17,
+  type =c('density'),
+  margins = 'both',
+  size = 8,
+  groupColour = F,
+  groupFill = T
+) 
+#dev.off()
+
+```
+     
+                                            
+```{r 差异分析(Lefse), echo=FALSE}
+##源代码来源https://yiluheihei.github.io/microbiomeMarker/articles/microbiomeMarker-vignette.html
+##差异分析需要使用未进行抽平的数据
+physeq_obj <- phyloseq(otu_table_obj, taxonomy_table_obj, sample_data_obj)
+
+
+##1.首先进行Lefse计算并添加到Phyloseq对象中：
+physeq_obj_lefse <- run_lefse(
+    physeq_obj,
+    transform = c("identity"),#c("identity", "log10", "log10p")
+    wilcoxon_cutoff = 0.05,
+    group = "Group",
+    #subgroup = "Region", error when add subgroup
+   taxa_rank="Genus",
+    kw_cutoff = 0.05,
+    multigrp_strat = TRUE,
+     norm="CPM",
+    lda_cutoff =2)
+#查看数据转换后的丰富和marker信息
+otu_table(physeq_obj_lefse)
+marker_table(physeq_obj_lefse)
+
+##保存marker的信息和丰度
+
+# 创建子目录 
+# 创建子目录 
+dir.create("Differential_taxa", showWarnings = FALSE)
+write.csv(as.data.frame(otu_table(physeq_obj_lefse)),file.path("Differential_taxa","Lefse_marker_abun.csv"))
+Lefse_marker_abun <- as.matrix(marker_table(physeq_obj_lefse))
+write.csv(Lefse_marker_abun,file.path("Differential_taxa","Lefse_marker.csv"))
+
+
+##可根据差异菌的数量调节wilcoxon_cutoff和kw_cutoff的数值，以及LDA的数值。根据数据类型调整Norm和transform的数值
+#transform常用参数有（identity使用原始数据，log10转换或者log10p，log10p是log10的变体：数据加上小的常数，即小于最小值的正数，避免取对数出现零值）
+#Norm常用的参数为CPM(将值之和的采样前标准化1e+06)，已经经过抽平和相对丰度处理的无需再进行CPM标准化;CLR：居中对数比归一化;TSS相对丰度均一化；rarefy：随机子采样计数到数据集中的最小库大小,none是不做任何归一化处理。
+
+##2.对得到的Lefse分析结果进行绘制不同的图形并保存
+#第一种类型为箱线图
+
+
+#tiff(file.path("Differential_taxa","LefseBoxplot_sig0.05LDA2_CPM.tiff" ),  units = "in", width = 8, height = 5, res = 300)
+plot_abundance(physeq_obj_lefse, group = "Group")+
+  scale_fill_manual(values = c("Ctrl" = scales::alpha("#323232", 0.8),  # 设置 60% 不透明度
+                              "DSS" = scales::alpha("#9F0000", 0.8), 
+                              "Api" = scales::alpha("#000080", 0.8), 
+                              "Lut" = scales::alpha("#420257", 0.8), 
+                              "Kae" = scales::alpha("#8C4600", 0.8), 
+                               "Que" = scales::alpha("#056944", 0.8)))+
+    theme(axis.text.y = element_text(face = "italic", size = 10))
+#dev.off()
+
+
+#tiff(file.path("Differential_taxa","LefseBarplot_sig0.05LDA2_CPM.tiff"),  units = "in", width = 8, height = 3, res = 300)
+#第二种为Barplot
+plot_ef_bar(physeq_obj_lefse)+
+  scale_fill_manual(values = c("Ctrl" = scales::alpha("#323232", 0.8),  # 设置 60% 不透明度
+                              "DSS" = scales::alpha("#9F0000", 0.8), 
+                              "Api" = scales::alpha("#000080", 0.8), 
+                              "Lut" = scales::alpha("#420257", 0.8), 
+                              "Kae" = scales::alpha("#8C4600", 0.8), 
+                               "Que" = scales::alpha("#056944", 0.8)))+
+  scale_x_continuous(limits = c(0, 6), breaks = seq(0, 6, by = 1), expand = c(0, 0))+
+   theme(
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor.y = element_blank(),
+    # 只保留横坐标 breaks 对应的竖直网格线
+    panel.grid.major.x = element_line(color = "gray", size = 0.3, linetype = "dotted"),  # 设置主竖直网格线
+    panel.grid.minor.x = element_blank(),
+    axis.text.y = element_text(face = "italic", size = 10)# 设置次竖直网格线
+  )  
+#dev.off()
+
+#第三种dotplot
+
+# 提取 marker_table 数据
+marker_data <- marker_table(physeq_obj_lefse)
+#设置左侧细菌按照分组显示，而不是字母顺序
+marker_data$enrich_group <- factor(marker_data$enrich_group, levels = c( "Ctrl", "DSS", "Api", "Lut", "Kae", "Que"))
+marker_data$feature <- factor(marker_data$feature, levels = unique(marker_data$feature[order(marker_data$enrich_group)]))
+
+# 绘图
+#tiff(file.path("Differential_taxa", "LefseDotplot_sig0.05LDA2_CPM.tiff"),  units = "in", width = 10, height =5, res = 300)
+ggplot(marker_data, aes(x = ef_lda, y = feature, fill = enrich_group, size = -log10(pvalue))) +
+    geom_point(shape = 21, color = "gray80") +  # shape=21 支持填充色和边框颜色
+  scale_fill_manual(values = c("Ctrl" = scales::alpha("#323232", 0.8),  # 设置 60% 不透明度
+                              "DSS" = scales::alpha("#9F0000", 0.8), 
+                              "Api" = scales::alpha("#000080", 0.8), 
+                              "Lut" = scales::alpha("#420257", 0.8), 
+                              "Kae" = scales::alpha("#8C4600", 0.8), 
+                               "Que" = scales::alpha("#056944", 0.8)),
+        breaks = c("Ctrl", "DSS", "Api","Lut","Kae","Que"),# 确保图例顺序为 Ctrl, DSS, Epi
+    guide = guide_legend(override.aes = list(shape = 21, size = 4),  # 设置图例圆点的大小
+        keywidth = 1.5,  # 调整图例宽度
+        keyheight = 1.5   # 调整图例高度
+    )) +
+    scale_size_continuous(range = c(2, 8),  # 点大小范围
+        name = "-log10(p-value)"  # 图例标题
+    ) +
+    scale_x_continuous(limits = c(2, 6), breaks = seq(2, 6, by = 1), expand = c(0, 0), name = "LDA score (log10)"  # 横坐标标题
+    ) +
+    theme_minimal(base_size = 14) +  # 基于极简主题
+    theme(axis.line = element_line(color = "gray40"), # 坐标轴线条设置
+        # 背景设置：无背景填充色
+        panel.background = element_blank(),  
+        panel.grid.major = element_line(color = "gray", size = 0.3, linetype = "dotted"), 
+        panel.grid.minor = element_blank(),  # 去掉次网格线
+        legend.position = "right",  # 图例位置
+        axis.text.y = element_text(face = "italic", size = 8),
+        axis.title.x = element_text(face = "plain"),  # 横坐标标题字体为普通样式
+        axis.title.y = element_blank(),  # 去掉 Y 轴标题
+        legend.title = element_text(face = "plain"),  # 图例标题字体为普通样式
+        legend.text = element_text(face = "plain"),  # 图例内容字体为普通样式
+        axis.text = element_text(color = "black")  # 坐标轴刻度文字为黑色
+    )
+#dev.off()
+
+###根据lefse的结果绘制Cladogram图形
+physeq_obj_lefse1 <- run_lefse(
+    physeq_obj,
+    transform = "identity",
+    group = "Group",
+    wilcoxon_cutoff = 0.05,
+    kw_cutoff = 0.05,
+    lda_cutoff =4
+)
+#tiff(file.path("Differential_taxa", "Lefse_Cladogram_sig0.05LDA4_CPM.tiff" ),  units = "in", width = 15, height =8, res = 450)
+GroupColor1 <- c ("Ctrl" = "#0f6657", "DSS" = "#c74732", "Lut" = "#aebea6", "Kae" = "#223e9c", "Que" = "#8968CD")
+plot_cladogram(physeq_obj_lefse1, color = GroupColor1 , clade_label_level =3, clade_label_font_size=4) ##label_level数字越大，输出的图片标签层级越少，参数修改网址：https://yiluheihei.github.io/microbiomeMarker/reference/plot_cladogram.html。运用了microbiomemarker安装包
+#dev.off()
+```
+
+
+```{r 差异分析(DESeq2), echo=FALSE}
+###data import -->通常数据在进行Deseq2分析前，不要对数据进行抽平。
+physeq_obj_genus<-tax_glom(physeq_obj,taxrank="Genus")
+otus_df <-as.data.frame(otu_table(physeq_obj_genus))
+
+max(otus_df) 
+.Machine$integer.max## max(otus_df) is bigger than the maximum allowed:need to scale down or normalize the counts when it is too large. 
+countData<- round((otus_df)+1)
+
+#deseq design..... here rounding is done to deal with the z
+ddsQ <- DESeqDataSetFromMatrix(countData=countData, 
+                               colData=metadata, 
+                               design=~Group) ##build the deseq object
+any(duplicated(colnames(metadata)))
+ddsQ
+
+###r deseq data and check the deseq results
+table(colSums(counts(ddsQ) == 0))
+which.max(colSums(counts(ddsQ) == 0))
+
+ddsQ  <- DESeq(ddsQ, test="Wald",fitType="parametric") #Wald:signifiance test 
+head(results(ddsQ, tidy=TRUE)) #let's look at the results table
+resQ <- results(ddsQ)
+summary(resQ) #summary of results
+resQ <- resQ[order(resQ$padj),]
+head(resQ)
+sum(resQ$padj < 0.05, na.rm=TRUE)
+
+###r plot the deseq results
+resultsNames(ddsQ)
+
+####LFCshrink:通过收缩低丰度基因的 LFC，避免极端的值，提高统计结果的稳定性
+DSS_Api_LFC <- lfcShrink(ddsQ, coef="Group_DSS_vs_Api",
+                    type="apeglm")#apeglm,ashr和normal三种方法，前两种适合噪声duo，如果效应大小分布简单/计算速度有要求，使用normal。
+##此行代码可能报错data.frame,是因为和其他包冲突。solution: 重启管理员运行，只加载必要包，重新运行此行。或者将apeglm改为ashr或者normal
+
+DSSup <- subset(DSS_Api_LFC, padj < 0.01 & log2FoldChange>(1.5)) #### you can change the log2fold change to 2.... depending on results
+DSSdown<- subset(DSS_Api_LFC, padj < 0.01 & log2FoldChange<(-1.5))
+
+write.csv(as.data.frame(DSSup), file.path("Differential_taxa","DSS_VS_Api_up.csv"))
+write.csv(as.data.frame(DSSdown), file.path("Differential_taxa","DSS_VS_Api_down.csv"))
+
+
+##plot:绘制火山图
+p_DSS_VS_Api_LFC<-EnhancedVolcano(DSS_Api_LFC,lab = rownames(DSS_Api_LFC),  x = 'log2FoldChange', y = 'pvalue',  pCutoff = 0.01, FCcutoff = 1.5,cutoffLineCol="gray80",
+#cutoffLineType = 'twodash', cutoffLineWidth = 0.8, 
+                             pointSize = 2, 
+                             labSize = 2.5,
+                             axisLabSize=8,  
+                             legendLabels=c('Not sig.','Log2FC', 'p-value', 'p-value & \n Log2FC'),
+                             arrowheads=FALSE,
+                             legendPosition = 'right', 
+                             legendLabSize = 8, 
+                             legendIconSize = 4, 
+                             subtitle = "", 
+                             caption = paste0(), 
+                             shape = 19, 
+                             title = NULL, 
+                             ylab = "-log10(p-value)", 
+                             #drawConnectors=TRUE,
+                             maxoverlapsConnectors = Inf,
+                             gridlines.major=FALSE,
+                             gridlines.minor = FALSE,
+                 # widthConnectors=0.5,
+                  borderWidth=0.3
+)
+
+#tiff(file.path("Differential_taxa", "Deseq2_DSSvsApi_vocanoplot_sig0.01_FC1.5.tiff"), units="in", width=6, height=6, res=300)
+
+p_DSS_VS_Api_LFC ##the value of log2 is DSS/Ctrl
+
+#dev.off()
+
+###对筛选出来的OTU绘制图片
+relative_abundance <- sweep(otus_df, 2, colSums(otus_df), "/")
+significant_otus <- rownames(DSSup)  # OTUs that are upregulated in DSS vs Ctrl
+significant_otus_down <- rownames(DSSdown)  # OTUs that are downregulated in DSS vs Ctrl
+
+# Subset the relative abundance data for the significant OTUs
+rel_abundance_subset <- relative_abundance[significant_otus, ]
+
+# Combine with metadata
+rel_abundance_subset_df <- as.data.frame(t(rel_abundance_subset))
+rel_abundance_subset_df$Group <- metadata$Group
+
+rel_abundance_melted <- melt(rel_abundance_subset_df, id.vars = "Group")
+colnames(rel_abundance_melted) <- c("Group", "OTU", "Relative_Abundance")
+
+#绘制boxplot
+# 筛选特定组别/差异所在的组别用用于绘图，则运行以下代码，并将ggplot替换为rel_abundance_melted_filtered
+#rel_abundance_melted_filtered<- rel_abundance_melted[rel_abundance_melted$Group %in% c("DSS", "Ctrl"), ]
+
+
+#tiff(file.path("Differential_taxa","Deseq2_DSSvsCtrl_boxplot.tiff" ), units="in", width=10, height=8, res=300)
+ggplot(rel_abundance_melted, aes(x = Group, y = Relative_Abundance, fill = Group)) +
+     geom_boxplot(alpha = 0.6) +  # 设置透明度为 0.6
+     facet_wrap(~ OTU, scales = "free_y", strip.position = "top") +  # 每个 OTU 一个子图
+     labs(y = "Relative abundance of genus") +  # 更新纵坐标标题
+     theme_bw() +
+     scale_fill_manual(values = GroupColor) +  # 使用自定义颜色
+     scale_y_continuous(
+         labels = scales::scientific_format(digits = 0),  # 控制科学计数法不保留小数
+         breaks = function(x) seq(0, max(x), length.out = 4)  # 设置每个子图统一为4个刻度
+     ) +  # 设置纵坐标为科学计数法
+     theme(
+         axis.title.x = element_blank(),  # 移除横坐标标题
+         axis.text.x = element_text(angle = 45, hjust = 1),  # 旋转横坐标标签
+         plot.title = element_blank(),  # 移除整体图片标题
+         panel.grid.major = element_line(color = "gray60", linetype = "dotted"),  # 设置主网格线
+         panel.grid.minor = element_blank(),  # 移除次网格线
+         strip.background = element_rect(fill = "gray80", color = "gray60"),  # 设置stripe背景颜色
+         strip.text = element_text(face = "italic")  # 设置stripe文字为斜体
+     )
+
+#dev.off()
+```
+
+  
+```{r 机器学习，随机森林，wilcox和ANOVA分析,echo=FALSE }
+###参考源代码：https://mp.weixin.qq.com/s/UHfrZFe-r2NNbcnzj0o9ow
+###microeco对象已经在前面的chunk建立了，此处只需要直接使用即可
+###安装包：packages <- c("Boruta", "parallel", "rsample", "randomForest", "caret", "gridExtra", "multiROC", "rfPermute")
+
+
+#for(x in packages){
+#  if(!require(x, character.only = TRUE)) {
+#    install.packages(x, dependencies = TRUE)
+#  }
+#}
+
+# 我们首先将之前的dataset对象删除在属水平uncl的ASV
+Dataset <- microtable$new(otu_table = OTU, sample_table = metadata,tax_table = tax)
+Dataset$tax_table <- Dataset$tax_table[Dataset$tax_table$Genus != "uncl.", ]
+Dataset$tidy_dataset()
+
+# 初始化trans_classifier对象，使用"Group"作为响应变量
+t1 <- trans_classifier$new(dataset = Dataset, y.response = "Group", x.predictors = "All")
+# 将数据静默化到训练和测试集中
+t1$cal_split(prop.train = 3/4)
+
+# 在训练模型之前，我们运行 set_trainControl 调用 caret 包的 trainControl 函数来生成用于训练的参数
+# 这里我们使用 trainControl 函数中的默认参数
+t1$set_trainControl()
+
+
+# 使用 rf 方法进行模型训练
+t1$cal_train(method = "rf")
+
+
+# 使用函数来预测测试数据集
+t1$cal_predict()
+
+# 绘制混淆矩阵以检查性能
+p=t1$plot_confusionMatrix()
+
+
+#ggsave(file.path("Differential_taxa","MachineLearning_confusionMatrix.tiff"),p,dpi=300, width = 16, height = 10, units = "cm")#save this plot 
+
+
+# 使用 cal_ROC 和 plot_ROC 可以得到 ROC 曲线
+t1$cal_ROC()
+# 选择一个组绘制 ROC
+t1$plot_ROC(plot_group = "Ctrl")
+t1$plot_ROC(plot_group = "Ctrl", color_values = "black")
+
+# 默认所有组--生成 ROC 图
+t1$plot_ROC(size = 0.5, alpha = 0.7)
+
+#ggsave(file.path("Differential_taxa", "MachineLearning_all_ROC.tiff"), width = 4, height = 3)
+
+
+
+### 特征选择是构建机器学习模型的重要步骤。需要Boruta包
+t1$cal_feature_sel(boruta.maxRuns = 300, boruta.pValue = 0.01)
+
+# 为了比较具有特征选择的过程和没有特征选择的过程之间的结果，通过特征选择来执行所有分析，以显示整个结果。
+t2 <- trans_classifier$new(dataset = Dataset, y.response = "Group", x.predictors = "All")
+t2$cal_feature_sel(boruta.maxRuns = 300, boruta.pValue = 0.01)
+t2$cal_split(prop.train = 3/4)
+t2$set_trainControl()
+t2$cal_train()
+t2$cal_predict()
+t2$plot_confusionMatrix()
+t2$cal_ROC()
+t2$plot_ROC(size = 0.5, alpha = 0.7)
+
+
+# 要绘制精确召回曲线（PR 曲线），请在plot_ROC函数中使 plot_type = “PR”。
+t2$plot_ROC(plot_type = "PR", size = 0.5, alpha = 0.7)
+
+
+# 要显示训练结果的 ROC 曲线或 PR 曲线，请在函数中输入 = “train”plot_ROC。
+t2$cal_ROC(input = "train")
+t2$plot_ROC(plot_type = "ROC", size = 0.5, alpha = 0.7)
+
+#ggsave(file.path("Differential_taxa","MachineLearning_all_Boruta_ROC.tiff"), width = 4, height = 3)
+#随机森林的ROC关注模型的预测性能。Boruta的ROC关注特征选择的有效性--哪些特征对模型预测最有价值
+
+
+# 特征重要性分析
+# 默认使用 caret 包中的方法，不包含显著性测试
+t2$cal_feature_imp()
+t2$plot_feature_imp(colour = "gray40", fill = "#F37E78", width = 0.4)
+
+# 使用 rfPermute 包生成显著性
+t2$cal_feature_imp(rf_feature_sig = TRUE, num.rep = 1000)
+
+# add_sig = TRUE: 添加显著性标签
+t2$plot_feature_imp(coord_flip = FALSE, colour = "gray40", fill = "#F37E78", width = 0.4, add_sig = TRUE)
+
+
+# 根据显著性标签以不同颜色显示组MDA(Mean Decrease Accuracy)
+t2$plot_feature_imp(show_sig_group = TRUE, coord_flip = FALSE, width = 0.4, add_sig = TRUE)
+#ggsave(file.path("Differential_taxa","MachineLearning__Meanaccuracy_feature.tiff" ), dpi=300, width = 6, height = 6)
+
+
+#切换到 MeanDecreaseGini(MDG)-->特征的重要性度量，MDA是特征对准确度的贡献
+t2$plot_feature_imp(show_sig_group = TRUE, rf_sig_show = "MeanDecreaseGini", coord_flip = TRUE, width = 0.4, add_sig = TRUE)#若设置group_aggre = FALSE: 不对每个组的特征进行聚合
+
+#ggsave(file.path("Differential_taxa", "MachineLearning_MeanGini_feature.tiff"), dpi=300, width = 10, height = 4)
+
+
+#-------------随机森林分析--------------#
+
+
+# 重新加载数据
+t1 <- trans_diff$new(dataset = Dataset, method = "rf", group = "Group", taxa_level = "Genus")
+
+# 过滤掉 Genus 级别为 "uncl." 的 ASV
+t1$plot_diff_bar_taxa <- t1$plot_diff_bar_taxa[t1$plot_diff_bar_taxa != "uncl."]
+
+
+g1<-t1$plot_diff_bar(use_number = 1:20, group_order = c("Ctrl", "DSS", "Api", "Lut", "Kae", "Que"), width=0.4, color_values=GroupColor)+
+  theme(
+    axis.title.x = element_text(size = 10),
+    axis.text.y = element_text(face = "italic", size = 8),
+    legend.title = element_text(size = 10),   # 图例标题大小和粗体
+    legend.text = element_text(size = 10),                  # 图例标签大小
+    legend.key.size = unit(0.5, "lines") 
+    )
+g1
+#ggsave(file.path("Differential_taxa","Randomforest_feature.tiff" ), dpi=300, width = 6, height = 4)
+
+
+# 使用与g1相同的分类绘制丰度图
+
+g2 <- t1$plot_diff_abund(group_order = c("Ctrl", "DSS", "Epi"),  select_taxa = t1$plot_diff_bar_taxa, color_values=GroupColor, xtext_angle = 45,xtext_size = 12,order_x_mean = FALSE)+
+  theme(
+    axis.title.x = element_text(size = 10),
+    axis.text.y = element_text(face = "italic", size = 8),
+    legend.title = element_text(size = 10),   # 图例标题大小和粗体
+    legend.text = element_text(size = 10),                  # 图例标签大小
+    legend.key.size = unit(0.5,"lines") 
+    )
+###部分数据可能因为属水平多次归类到上级水平，导致此行报错"参数值意味着不同的行数"，这种情况需减少g1中输出差异菌属的数量
+
+g2
+#ggsave(file.path("Differential_taxa","Randomforest_feature_abund.tiff"), dpi=300, width = 6, height = 4)
+
+
+# 将g1和g2合并，调整图例和坐标轴标签
+g1 <- g1 + theme(legend.position = "none")
+g2 <- g2 + theme(axis.text.y = element_blank(), axis.ticks.y = element_blank())
+p <- gridExtra::grid.arrange(g1, g2, ncol = 2, nrow = 1, widths = c(1.5, 1.7))
+#ggsave(file.path("Differential_taxa","Randomforest_Combined_diff_bar_abund.tiff"), p, width = 8, height = 6)
+
+# 可以在丰度图中添加显著性标签，由add_sig参数和其他相关参数控制。
+# 现在添加标签支持所有差异测试方法。
+# 使用Wilcoxon秩和检验方法进行差异分析
+t1 <- trans_diff$new(dataset = Dataset, method = "wilcox", group = "Group", taxa_level = "Genus", filter_thres = 0.001)
+
+# 筛选显著性标记为"***"的结果
+t1$res_diff %<>% subset(Significance %in% "***")
+
+# 绘制丰度图，添加显著性标签
+t1$plot_diff_abund(use_number = 1:10, add_sig = T, add_sig_label = "Significance",color_values=GroupColor)
+#ggsave(file.path("Differential_taxa","Diff_Wilcox.tiff"), width = 6, height = 4)
+
+# 使用ANOVA方法进行差异分析
+t1 <- trans_diff$new(dataset = Dataset, method = "anova", group = "Group", taxa_level = "Genus", filter_thres = 0.001)
+
+# 绘制丰度图，不翻转坐标轴
+t1$plot_diff_abund(use_number = 1:10, add_sig = T, coord_flip = F,color_values=GroupColor,xtext_size = 8)+
+  theme(
+    axis.title.y = element_text(size = 14),
+    axis.title.x = element_text(size = 8),
+    axis.text.y = element_text(size = 10),
+    legend.title = element_text(size = 12),   # 图例标题大小和粗体
+    legend.text = element_text(size = 12),                  # 图例标签大小
+    legend.key.size = unit(0.8, "lines") 
+    )
+
+#ggsave(file.path("Differential_taxa","Diff_anova.tiff"), width = 8, height = 6)
+
+```
+  
+ 
+```{r 相关分析(元数据矩阵), echo=FALSE}
+##http://www.sthda.com/english/wiki/ggplot2-quick-correlation-matrix-heatmap-r-software-and-data-visualization
+meta_Cor <- metadata[, -(c(1:2))]#remove Non-value columns 
+meta_Cor <- meta_Cor[, c(1:17)]#choose the columns you need to make correlation analysis 
+
+meta_CorValue <- round(cor(meta_Cor),2)
+
+
+#Get lower triangle of the correlation matrix
+  get_lower_tri<-function(meta_CorValue){
+    meta_CorValue[upper.tri(meta_CorValue)] <- NA
+    return(meta_CorValue)
+  }
+  # Get upper triangle of the correlation matrix
+  get_upper_tri <- function(meta_CorValue){
+   meta_CorValue[lower.tri(meta_CorValue)]<- NA
+    return(meta_CorValue)
+  }
+  
+  upper_tri <- get_upper_tri(meta_CorValue)
+upper_tri
+
+
+# Melt the correlation matrix
+melted_meta_Cor <- melt(upper_tri, na.rm = TRUE)
+
+# Plot the Heatmap
+heatmap_meta_Cor<-ggplot(data = melted_meta_Cor, aes(Var2, Var1, fill = value))+
+ geom_tile(color = "white")+
+ scale_fill_gradient2(low = "blue", high = "red", mid = "white", 
+   midpoint = 0, limit = c(-1,1), space = "Lab", 
+   name="Pearson\nCorrelation") +
+  theme_bw()+ 
+ theme(axis.text.x = element_text(angle = 90, vjust = 0.3, 
+    size = 12, hjust = 1),axis.text.y = element_text(size=12))+
+ coord_fixed()+
+geom_text(aes(Var2, Var1, label = value), color = "black", size = 4) +
+theme(
+  axis.title.x = element_blank(),
+  axis.title.y = element_blank(),
+  #panel.grid.major = element_blank(),
+  panel.border = element_blank(),
+  #panel.background = element_blank(),
+  axis.ticks = element_blank(),
+  legend.justification = c(1, 0),
+  legend.position.inside = c(0.6, 0.7),
+  legend.direction = "horizontal")+
+  guides(fill = guide_colorbar(barwidth = 7, barheight = 1,
+                title.position = "top", title.hjust = 0.5))
+# 创建子目录 
+dir.create("Correlation_Analysis", showWarnings = FALSE)
+
+#tiff(file.path("Correlation_Analysis", "heatmap_Onlymeta_Cor.tiff"), units="in", width=12, height=12, res=300)
+
+heatmap_meta_Cor
+#dev.off()
+```
+
+
+```{r 关联分析(两个数据矩阵), echo= FALSE}
+#参考代码：https://microbiome.github.io/tutorials/Heatmap.html
+
+#transfter it into matrix 
+Physeq_Cor <- microbiomer::otu_tab_to_df(physeq_obj)
+row.names(Physeq_Cor)<-Physeq_Cor[,1]
+Physeq_Cor<-Physeq_Cor[,-1]
+Physeq_Cor1 <- data.matrix(Physeq_Cor)
+
+#get the metadata table and transfer it into matrix 
+meta_Cor1 <- data.matrix(meta_Cor)
+
+#combine two matrix into a list 
+For_cor <- list(microbes = Physeq_Cor1, Meta = meta_Cor1)
+
+#dat1 <- For_cor$microbes  
+dat1 <- log10((For_cor$microbes+1)) # OTU Log10 (44 samples x 130 genera)
+
+dat2 <- For_cor$Meta  
+class(dat1)
+
+
+correlations <- microbiome::associate(dat1, dat2, 
+                                      method = "spearman", mode = "matrix",
+                                      n.signif = 1, p.adj.threshold = 0.05,
+                                      p.adj.method = "fdr")
+
+# Or, alternatively, the same output is also available in a handy table format
+correlation.table <- associate(dat1, dat2, method = "spearman", mode = "table", p.adj.threshold = 0.05, n.signif = 1)
+kable(head(correlation.table))
+
+
+#tiff(file.path("Correlation_Analysis", "heatmap_meta_microbiome_Cor_V1.tiff"), units="in", width=6, height=15, res=300) #保存第一种热图
+
+#Association heatmaps
+p25 <- heat(correlation.table, "X2", "X1", 
+          fill = "Correlation", 
+          star = "p.adj", 
+          p.adj.threshold = 0.05,
+            star.size = 4) 
+
+p25<-p25 + theme(text=element_text(size=8), 
+          axis.text.x = element_text(angle = 90, hjust = 0.5,vjust=0.5), 
+          legend.key.size = unit(1.3, "cm"))
+p25
+
+#dev.off()
+
+
+#-----利用以上数据利用ggplot2包生成第二类热图-------#
+
+# Order the rows and columns with levels argument if needed:
+correlation.table$X1 <- factor(correlation.table$X1, levels = unique(as.character(correlation.table$X1)))
+#correlation.table$X2 <- factor(correlation.table$X2, levels = unique(as.character(correlation.table$X2)))
+#correlation.table$X2 <- factor(correlation.table$X2, ordered=TRUE, levels = c( "H2","CO2","O2","N2","CellCount","NH4","Acetate","Propionate","Isobutyrate","Butyrate", "Isovalerate","Valerate","Isocaproate","Caproate","SCFA","BCFA","TotalSCFA","Catechin", "M1","M2","M3", "M4", "M5", "M6")) #order the y axis in heatmap
+
+# Set black-and-white theme
+theme_set(theme_bw())
+
+# Pick only the correlations with q<0.05. Note: this will leave other cells empty
+subtable <- filter(correlation.table, p.adj < 0.05)
+
+# Arrange the figure
+rm(p25)
+p25 <- ggplot(subtable, aes(x= X2, y = X1, fill = Correlation))
+p25 <- p25 + geom_tile() 
+
+p25 <- p25 + scale_fill_gradientn("Correlation",
+                              breaks = seq(from = -1, to = 1, by = 0.2),
+                              colours = c("darkblue", "blue", "white", "red", "darkred"), limits = c(-1,1)) 
+
+# Polish texts
+p25 <- p25 + theme(axis.text.x=element_text(angle = 90, hjust=1,vjust=0.4, size=10),axis.text.y=element_text(face = "italic", size = 8),legend.key.size = unit(0.7, "cm"),legend.text = element_text(size=9),legend.title=element_text(size=9),legend.position.inside = c(-0.28,0.92))
+p25 <- p25 + xlab("") + ylab("")
+
+# Mark the most significant cells with stars
+#tiff(file.path("Correlation_Analysis", "heatmap_meta_microbiome_Cor_V2.tiff"), units="in", width=6, height=15, res=300) #保存第二种热图
+
+p25 <- p25 + geom_text(data = subset(correlation.table, p.adj < 0.05), 
+               aes(x = X2, y = X1, label = "+"), col = "white", size = 5) 
+p25
+
+#dev.off()
+
+
+#------------利用ggcorr包可视化菌之间的相关性---------#
+##ggcorr:An alternative way to visualize correlation matrices is provided by the ggcorr package. Note: this toy example does not consider the compositionality effect in microbial abundance correlations. See the package site for more detailed examples and many more options.
+
+ggcorr(dat1[, 1:10], method = c("pairwise", "spearman"), nbreaks = 20, hjust = 0.75)#第一种
+ggcorr(dat1[, 1:10], method = c("pairwise", "spearman"), nbreaks = 20, geom = "circle")#第二种
+ggcorr(dat1[, 1:10], method = c("pairwise", "spearman"), nbreaks = 20, label = TRUE, label_alpha = TRUE)#第三种
+ggcorr(data = NULL, cor_matrix = cor(dat1[, 1:10], use = "everything"), low = "steelblue", mid = "white", high = "darkred", midpoint = 0)#第四种
+##这四种图片可以按照需求保存，代码可以参考tiff和dev.off行代码保存图片`
+
+```
+
+
+```{r 不同分类水平的双矩阵分析(元数据和微生物数据), echo=FALSE}
+#souce https://www.sohu.com/a/366652239_278730.
+
+#----------首先在门水平进行分析-----------#
+#transfter it into matrix 
+x1 <- tax_glom(physeq_obj, taxrank="Phylum")
+Physeq_Cor_Phylum<- microbiomer::otu_tab_to_df(x1)
+Physeq_Cor_Phylum1<- Physeq_Cor_Phylum[,-1]
+
+x2<-data.frame(as(tax_table(x1), "matrix"))
+head(x2)
+
+# 定义要保留的门名
+desired_phyla <- c("Actinobacteriota", "Bacillota", "Bacteroidota", 
+                   "Fusobacteriota", "Proteobacteria", "Verrucomicrobiota")
+
+# 筛选 x2，只保留所需的门
+x2_filtered <- x2[x2$Phylum %in% desired_phyla, ]
+# 筛选 Physeq_Cor_Phylum1 中对应的门
+Physeq_Cor_Phylum1 <- Physeq_Cor_Phylum1[, x2$Phylum %in% desired_phyla]
+colnames(Physeq_Cor_Phylum1) <- x2_filtered$Phylum ##如果不需要指定以上六个门，则直接使用 x2$Phylum
+
+Physeq_Cor_Phylum2<-log10(Physeq_Cor_Phylum1+1)
+
+write.csv(as.data.frame(Physeq_Cor_Phylum2), file.path("Correlation_Analysis", "Physeq_Cor_Phylum2.csv"))
+
+
+dat2<-meta_Cor
+#calculate the correlation matrix
+cor <-corr.test(Physeq_Cor_Phylum2, dat2, method = "spearman",adjust= "fdr")
+#extract correlation r and p value 
+cmt <-cor$r
+pmt <- cor$p
+
+head(cmt)
+head(pmt)
+
+#save and export r and p value table, the first row is metabolites information the first column is tax information
+
+cmt.out<-cbind(rownames(cmt),cmt)
+write.table(cmt.out,file.path("Correlation_Analysis", "cor.txt"),sep= "t",row.names=F)
+write.csv(as.data.frame(cmt.out),file.path("Correlation_Analysis","r_cmt.csv"))
+
+pmt.out<-cbind(rownames(pmt),pmt)
+write.table(pmt.out,file.path("Correlation_Analysis","pvalue.txt"),sep= "t",row.names=F)
+write.csv(as.data.frame(pmt.out), file.path("Correlation_Analysis","p_cmt.csv"))
+
+#plot the significance mark 
+if(!is.null(pmt)){
+
+ssmt <- pmt< 0.01
+
+pmt[ssmt] <- '**'
+
+smt <- pmt > 0.01& pmt < 0.05
+
+pmt[smt] <- '*'
+
+pmt[!ssmt&!smt]<- ''
+
+} else{
+
+pmt <- F
+
+}
+
+
+#剔除相关系数含有NA和无显著性P值的属，避免相关属过多，图片过大。若无此需求，则将pheatmap中的_clean去除
+# 找出 cmt 中没有 NA 的行
+valid_rows <- complete.cases(cmt)
+
+# 筛选出 cmt 和 pmt 中符合条件的行
+cmt_clean <- cmt[valid_rows, ]
+pmt_clean <- pmt[valid_rows, ]
+
+# plot heatmap 
+tiff(file.path("Correlation_Analysis", "heatmap_meta_microbiome_Cor_Phylum_V3.tiff"), units="in", width=8, height=4, res=300) 
+pheatmap(cmt_clean,
+display_numbers = pmt_clean,
+number_color = "white", 
+col<- colorRampPalette(c("red", "white", "blue"))(256),
+fontsize_number = 11,
+fontsize =8,
+cellwidth =14,
+cellheight =10,
+legend_breaks=c(-0.75,-0.5,-0.25,0,0.25,0.5,0.75),
+legend_labels = c( "-0.75","-0.5", "-0.25", "0", "0.25", "0.5", "0.75"),
+legend = TRUE,
+cluster_cols = FALSE,
+cluster_rows = TRUE,#是否进行聚类
+border_color =  "white")
+
+dev.off()
+
+#-----------在属水平进行相关分析--------#
+x1 <- tax_glom(physeq_obj, taxrank="Genus")
+Physeq_Cor_Genus<- microbiomer::otu_tab_to_df(x1)
+Physeq_Cor_Genus1<- Physeq_Cor_Genus[,-1]
+
+x2<-data.frame(as(tax_table(x1), "matrix"))
+head(x2)
+
+colnames(Physeq_Cor_Genus1)<-x2$Genus
+Physeq_Cor_Genus1 <- Physeq_Cor_Genus1[, !grepl("uncl", colnames(Physeq_Cor_Genus1))]# 删除列名中包含 "uncl" 的列
+
+
+Physeq_Cor_Genus2<-log10(Physeq_Cor_Genus1+1)
+write.csv(as.data.frame(Physeq_Cor_Genus2), file.path("Correlation_Analysis", "Physeq_Cor_Genus2.csv"))
+
+#calculate the correlation matrix
+cor <-corr.test(Physeq_Cor_Genus2, dat2, method = "spearman",adjust= "fdr")
+#extract correlation r and p value 
+cmt <-cor$r
+pmt <- cor$p
+
+pmt<-as.data.frame(pmt)
+cmt<-as.data.frame(cmt)
+
+#此处省略p value和相关系数的保存步骤，需要的参考上一步门水平的代码，无需修改
+
+
+#plot the significance mark 
+# 保存原始的 pmt 数值，用于后续筛选
+
+pmt_numeric <- pmt
+if(!is.null(pmt)){
+
+ssmt <- pmt< 0.01
+
+pmt[ssmt] <- '**'
+
+smt <- pmt > 0.01& pmt < 0.05
+
+pmt[smt] <- '*'
+
+pmt[!ssmt&!smt]<- ''
+
+} else{
+
+pmt <- F
+
+}
+
+valid_rows_pmt <- which(pmt_numeric < 0.05)  # 获取 pmt_numeric 中 p 值小于 0.05 的行索引
+
+pmt_filtered <- pmt[valid_rows_pmt, ]  # 根据有效行索引筛选pmt
+cmt_filtered <- cmt[valid_rows_pmt, ]  # 使用相同的行索引删除cmt中的行
+
+# 去除cmt中含有NA值的行，并同步删除pmt中对应的行
+valid_rows_cmt <- complete.cases(cmt_filtered)  # 获取cmt中没有NA值的行
+cmt_clean <- cmt_filtered[valid_rows_cmt, ]  # 删除cmt中含有NA值的行
+pmt_clean <- pmt_filtered[valid_rows_cmt, ]  # 同步删除pmt中对应的行
+
+
+# plot heatmap 
+cmt_clean_sorted <- cmt_clean[order(rownames(cmt_clean)), ]#将行进行字母顺序排列
+
+tiff(file.path("Correlation_Analysis", "heatmap_meta_microbiome_Cor_Genus_V3.tiff"), units="in", width=8, height=4, res=300) 
+pheatmap(cmt_clean_sorted,
+display_numbers = pmt_clean,
+number_color = "white", 
+color = colorRampPalette(c("red", "white", "blue"))(50),
+fontsize_number = 11,
+fontsize =8,
+cellwidth =14,
+cellheight =10,
+legend_breaks=c(-0.75,-0.5,-0.25,0,0.25,0.5,0.75),
+legend_labels = c( "-0.75","-0.5", "-0.25", "0", "0.25", "0.5", "0.75"),
+legend = TRUE,
+#cluster_rows = FALSE,默认值为TRUE，磁石右侧的菌属名不会按照字母顺序排列
+cluster_cols = FALSE,
+border_color =  "white")
+
+dev.off()
+
+
+##-------R语言microeco包Mantel检验生成网络热图------------##
+d1 <- clone(dataset)  # 复制数据集
+d1$tax_table <- d1$tax_table[d1$tax_table$Phylum == "Fusobacteriota", ]  # 筛选特定门的分类群
+d1$tidy_dataset() 
+d1$cal_betadiv()  # 计算beta多样性
+
+d2 <- clone(dataset)  # 复制数据集
+d2$tax_table <- d2$tax_table[d2$tax_table$Phylum == "Verrucomicrobiota", ]  # 筛选特定门的分类群
+d2$tidy_dataset()  # 整理数据集
+d2$cal_betadiv()  # 计算beta多样性
+
+
+# 首先执行Mantel检验
+t1 <- trans_env$new(dataset = d1, env_cols = 3:17)  # 创建trans_env对象,选择sample_table中要分析的列
+t1$cal_mantel(use_measure = "bray", partial_mantel = TRUE)  # 计算Mantel检验
+t2 <- trans_env$new(dataset = d2, env_cols = 3:17)  # 创建另一个trans_env对象
+t2$cal_mantel(use_measure = "bray", partial_mantel = TRUE)  # 计算Mantel检验
+
+# 提取结果的一部分
+x1 <- data.frame(spec ="Fusobacteriota",t1$res_mantel) %>% .[, c(1,3,6,8)] #为Proteobacteria门创建结果数据框
+x2 <- data.frame(spec = "Verrucomicrobiota", t2$res_mantel) %>% .[, c(1,3, 6, 8)]# 为Bacteroidetes门创建结果数据框
+# 重命名列
+colnames(x1) <- colnames(x2) <- c("spec", "env", "r", "p.value")  # 设置列名为物种名、环境变量、相关系数、p值
+
+
+# 生成区间数据
+x1 %<>% dplyr::mutate(rd = cut(r, breaks = c(-Inf, 0.3, 0.6, Inf), labels = c("< 0.3", "0.3 - 0.6", ">= 0.6")),  # 将相关系数分为区间
+                      pd = cut(p.value, breaks = c(-Inf, 0.01, 0.05, Inf), labels = c("< 0.01", "0.01 - 0.05", ">= 0.05")))  # 将p值分为区间
+x2 %<>% dplyr::mutate(rd = cut(r, breaks = c(-Inf, 0.3, 0.6, Inf), labels = c("< 0.3", "0.3 - 0.6", ">= 0.6")),
+                      pd = cut(p.value, breaks = c(-Inf, 0.01, 0.05, Inf), labels = c("< 0.01", "0.01 - 0.05", ">= 0.05")))
+
+# 合并两个表
+plot_table <- rbind(x1, x2)  # 合并为一个绘图用表
+
+# 使用quickcor函数创建相关性热图
+quickcor(t1$data_env, type = "lower",show.diag =F) +  # 显示下三角，相关性检验，F不显示对角线
+  geom_square() +  # 添加八边形使用geom_star(n=8)
+  anno_link(data = plot_table,mapping = aes(colour = pd, size = rd))+
+           # diag.label = TRUE,
+  scale_size_manual(values = c(0.5, 1.5, 3)) +  # 手动设置大小比例
+  scale_colour_manual(values = c("#D95F02", "#1B9E77", "#A2A2A288")) +  # 手动设置颜色比例
+  guides(size = guide_legend(title = "Mantel's r", override.aes = list(colour = "grey35"), order = 2),# 图例
+  colour = guide_legend(title = "Mantel's p", override.aes = list(size = 3), order = 1),
+  fill = guide_colorbar(title = "Pearson's r", order = 3))
+###如果出现Error: Need a md_tbl.的报错，应该是linkET和ggcor包冲突了，需要重新安装ggcor包且不加载linkET
+
+#ggsave(file.path("Correlation_Analysis", "Mantel_phylum_metadata_3Group_heatmap_V1.tiff"),dpi=300, width = 20, height =14, units = "cm")#save this plot 
+
+
+###以上图片的不足：1.方块大小及颜色深浅两种方式映射相关性，有些画蛇添足；2.哪些环境因子的相关性是显著的，哪些不显著？无法直观地看出来，意味着该图的信息传达不清晰。https://mp.weixin.qq.com/s/QvSUKGZfZeLfp5v5QvjxIA
+
+#-------------对此图片进行进一步优化，更改端点颜色和无显著性地不提供方框----------#
+correlate(t1$data_env,method = "spearman",
+          engine = "Hmisc")
+cor_p <- Hmisc::rcorr(as.matrix(t1$data_env),type = "spearman")
+
+cor_p[[1]]#correlation
+cor_p[[3]]#p value
+
+#if p value>0.05, the cor is null
+cor_p2 <- cor_p[[1]] %>%
+  reshape2::melt() %>%
+  as_tibble() %>%
+  left_join(cor_p[[3]] %>%
+              reshape2::melt() %>%
+              as_tibble(),
+            by = c("Var1","Var2")) %>%
+  mutate(value.x = as.character(value.x),
+         value.x = if_else(value.y > 0.05,"",value.x),
+         value.x = as.numeric(value.x))
+  
+cor_p3 <- cor_p2 %>%
+  select(Var1,Var2,value.x) %>%
+  reshape2::acast(Var1 ~ Var2,value.var = "value.x") %>%
+  data.frame()
+
+cor_p3[is.na(cor_p3)]=0
+#qcorrplot这一步要运行library(linkET)方可运行
+qcorrplot(cor_p3, type = "lower", diag = FALSE) +
+  geom_square() +
+  geom_couple(aes(colour = pd, size = rd), data = plot_table, curvature = 0.1,
+              node.colour = c("#E0367A", "grey"),
+              node.fill = c("#E0367A", "grey"),
+              node.size = c(3, 3)) +
+  scale_fill_gradientn(colours = RColorBrewer::brewer.pal(11, "RdBu")) +
+  scale_size_manual(values = c(0.5, 1, 2)) +
+  scale_colour_manual(values = color_pal(3)) +
+  labs(fill = "Spearman's correlation",
+       size = "Mantel's r value",
+       colour = "Mantel p value")
+
+#ggsave(file.path("Correlation_Analysis", "Mantel_phylum_metadata_3Group_heatmap_V2.tiff"),dpi=300, width = 20, height =14, units = "cm")#save this plot 
+
+```
+
+
+```{r 元数据和微生物数据关联(RDA,dbRDA, CCA), echo=FALSE}
+###Here, these analysis use the microeco object to draw the plot. 
+###Source code: https://mp.weixin.qq.com/s/TcYAglhsacVsXfdT4sq1bA
+###图片解读：https://mp.weixin.qq.com/s/Wd-hioxNxy8vH0rxdFu0fg；https://mp.weixin.qq.com/s/oE_JYWR9BBDxjpGGwfBU4g
+#Duplicate dataset and subset of microeco object 
+group <-metadata[,c(1:2)]
+row.names(group)<-metadata[,1]
+
+env<-metadata[,c(3:10)]#选取要进行分析的列，此处是3-10列
+row.names(env)<-metadata[,1]
+
+OTU<-filtered_ASV_Abu
+
+
+###如果在属水平进行分析，加入以下步骤去除“uncl.”属水平的结果输出
+tax_filtered <- tax[tax$Genus != "uncl.", ]  # 过滤掉属为 'uncl.' 的OTU
+tax<-tax_filtered
+OTU_filtered <- OTU[rownames(tax_filtered), ]  # 保留属于过滤后 tax_table 中的 OTU
+OTU<-OTU_filtered
+
+
+dataset <- microtable$new(sample_table = group, otu_table = OTU,tax_table = tax)
+dataset$tidy_dataset()##修剪数据集
+
+
+dataset$sample_table$Group%<>% factor(., levels = c("Ctrl", "DSS", "Api", "Lut", "Kae", "Que"))##不同组的排序
+GroupColor  <- c("Ctrl" = "#323232", "DSS" = "#9F0000", "Api" = "#000080", "Lut" = "#420257", "Kae" = "#8C4600", "Que" = "#056944")
+
+t1 <- trans_env$new(dataset = dataset, add_data = env)
+
+###dbRDA、CCA，RDA analysis 
+t1$cal_ordination(method = "CCA",#dbRDA、CCA，“bray”
+                  feature_sel = FALSE,#是否基于前进选择法进行特征选择
+                  taxa_level = NULL,#使用 RDA 或 CCA时，需提供分类等级，如果不选，写NULL默认genus
+                  taxa_filter_thres = NULL,#相对丰度阈值，用于 RDA或 CCA。
+                  use_measure = NULL)#beta多样性方法，用于dbRDA,比如“bray” (种类+丰度)/“jaccard（种类“
+                  
+
+#转变为排序结果
+t1$trans_ordination(adjust_arrow_length = TRUE, #是否调整箭头长度
+                    max_perc_env = 1.5 )#缩放环境箭头最小值的百分比参数
+                   
+
+#绘图
+#tiff(file.path("Correlation_Analysis", "RDA_3group_ellipse.tiff"), units="in",width = 8, height = 6, res = 300) #设置图片大小和分辨率
+t1$plot_ordination(
+  plot_color = "Group",  # 指定颜色依据的列名
+  plot_type = c("point", "ellipse"),#添加置信椭圆，不添加则#此行
+  #plot_shape = NULL,            # 如果需要设置形状，传递一个形状向量
+  ellipse_chull_alpha = 0.2,         # 设置填充透明度
+  ellipse_level = 0.95,             # 设置置信区间的置信水平
+  color_values =GroupColor)  # 使用自己指定的颜色或者RColorBrewer 的调色板
+#dev.off()
+
+#样点区间
+#tiff(file.path("Correlation_Analysis", "RDA_3group_chull.tiff") , units="in",width = 8, height = 6, res = 300) #设置图片大小和分辨率
+t1$plot_ordination(plot_color = "Group",
+                   plot_type = c("point", "chull"),#当组别不够拟合置信区间，为每个组添加外围区域
+                    ellipse_chull_alpha = 0.2,         # 设置填充透明度
+                    color_values =GroupColor )
+#dev.off()
+
+#类普鲁克图
+#tiff(file.path("Correlation_Analysis", "RDA_3group_centroid.tiff"), units="in",width = 8, height = 6, res = 300) #设置图片大小和分辨率
+t1$plot_ordination(plot_color = "Group", 
+                   plot_type = c("point", "centroid"),#为每个点添加质心线
+                   centroid_segment_linetype = 2,#线的类型1实线，2虚线...
+                    color_values =GroupColor )
+#dev.off()
+```
+
+
+```{r 网络共现图, echo=FALSE}
+###原参考代码：https://mp.weixin.qq.com/s/olBITDoxh32KJnMXF3YGLw，以上参考代码提供了十种布局方式可选
+
+###metadata,taxonomy,tree数据非必须###
+
+# 创建 phyloseq 对象
+#ps = phyloseq(
+#  sample_data(metadata), 
+#  otu_table(as.matrix(otutab), taxa_are_rows = TRUE), 
+#  tax_table(as.matrix(taxonomy)), 
+#  phy_tree(tree)
+#)
+ps <- phyloseq(otu_table(physeq_obj), sample_data(physeq_obj), tax_table(physeq_obj))
+
+###计算微生物网络###
+result = corMicro (ps = ps,
+                   N = 250,
+                   r.threshold=0.8,
+                   p.threshold=0.05,
+                   method = "pearson")
+
+#提取数据
+cor = result[[1]]
+dim(cor)
+ps_net = result[[3]]
+
+#导出表格
+otu_table = as.data.frame(t(vegan_otu(ps_net)))
+tax_table = as.data.frame(vegan_tax(ps_net))
+
+#OTU模块化分组
+netClu = modulGroup( cor= cor,cut = 3,method = "cluster_fast_greedy" )
+head(netClu)
+
+#微生物模块化分组，得到微生物分组信息（可选）
+netClu = data.frame(ID = row.names(tax_table),group=rep(1:5,length(row.names(tax_table)))[1:length(row.names(tax_table))] )
+netClu$group = as.factor(netClu$group)
+
+
+###只挑选十种中的三四种进行绘图，有需要的可查看原参考代码选择其他布局
+##1.model_maptree布局
+result2 <- model_maptree(cor = cor,method = "cluster_fast_greedy",seed = 12 )
+node = result2[[1]]
+head(node)
+
+#node节点注释#
+nodes = nodeadd(plotcord =node,otu_table = otu_table,tax_table =tax_table)
+head(nodes) 
+ 
+#计算边
+edge = edgeBuild(cor = cor,node = node)
+colnames(edge)[8] = "cor"
+head(edge) 
+
+# 定义要显示的门
+selected_phyla <- c("Actinobacteriota", "Bacillota", "Bacteroidota","Deferribacterota" , "Fusobacteriota", "Proteobacteria", "Verrucomicrobiota")
+
+# 筛选节点数据，只保留指定门的数据
+nodes_filtered <- nodes %>%
+  filter(Phylum %in% selected_phyla)
+
+# 设置每个门类的颜色和透明度（80%透明）
+phylum_colors <- c("Actinobacteriota" = "#D2CFE5","Bacteroidota" = "#B1E1D9", "Bacillota" = "#FEA99F", "Deferribacterota" = "#FCCB92","Fusobacteriota" = "#D2CFE5","Proteobacteria" = "#FEFECA",
+  "Verrucomicrobiota" = "#A8C9E0")
+
+
+#开始绘图
+ggplot() +
+geom_segment(aes(x = X1,y = Y1, xend = X2, yend = Y2,color = cor),data = edge, size = 0.25,alpha = 0.65) +
+#geom_curve(aes(x = X1,y = Y1, xend = X2, yend = Y2,color = cor), data = edge, size = 0.05,alpha =0.5,curvature = -0.2) + #弯曲线
+  geom_point(aes(X1,X2,fill = Phylum,size = mean),pch = 21, data = nodes_filtered, color = "gray30") + 
+  #geom_text_repel(aes(X1, X2,label = elements),pch = 21, data = nodes_filtered, max.overlaps = 3) + #调整标签位置 避免重叠
+  # geom_text(aes(X1,X2,label = elements),pch = 21, data = nodes_filtered) + ##添加所有ASV的lable
+  scale_size(range = c(4,14)) +
+  scale_x_continuous(breaks = NULL) + 
+  scale_y_continuous(breaks = NULL) + 
+  theme(panel.background =element_blank()) + 
+  theme(axis.title.x =element_blank(), axis.title.y = element_blank()) + 
+  theme(legend.background= element_rect(colour = NA)) + 
+  theme(panel.background =element_rect(fill = "white", colour = NA)) + 
+  theme(panel.grid.minor =element_blank(), panel.grid.major = element_blank())+  # 设置边框为灰色
+  scale_fill_manual(values = phylum_colors) +# 为每个门设置不同的填充颜色
+  scale_colour_manual(values = c(  "+" = "gray40", "-" = "purple"))+
+  guides(
+    fill = guide_legend(override.aes = list(size = 5)),  # 控制fill图例中点的大小
+    color = guide_legend(override.aes = list(size = 5))  # 控制color图例中点的大小
+  )  
+
+# 创建子目录 
+dir.create("Correlation_Analysis", showWarnings = FALSE)
+
+#ggsave(file.path("Correlation_Analysis", "co-ocurrence_model_maptree.tiff"),dpi=300, width = 20, height = 15, units = "cm")#save this plot 
+
+
+##model_Gephi.2布局
+result2 <- model_Gephi.2(cor = cor,method = "cluster_fast_greedy",seed = 12)
+node = result2[[1]]
+head(node)
+#node节点注释
+nodes = nodeadd(plotcord =node,otu_table = otu_table,tax_table =tax_table)
+head(nodes)
+
+#计算边
+edge = edgeBuild(cor = cor,node = node)
+colnames(edge)[8] = "cor"
+head(edge)
+
+# 定义你要显示的门
+
+
+# 筛选节点数据，只保留指定门的数据
+nodes_filtered <- nodes %>%
+  filter(Phylum %in% selected_phyla)
+
+# 设置每个门类的颜色和透明度（80%透明）
+phylum_colors <- c("Actinobacteriota" = "#D2CFE5","Bacteroidota" = "#B1E1D9", "Bacillota" = "#FEA99F", "Deferribacterota" = "#FCCB92","Fusobacteriota" = "#D2CFE5","Proteobacteria" = "#FEFECA",
+  "Verrucomicrobiota" = "#A8C9E0")
+
+
+ ggplot() + 
+  geom_segment(aes(x = X1, y = Y1, xend = X2,yend = Y2,color = cor),data = edge, size = 0.5,alpha = 0.6) +
+  geom_point(aes(X1,X2,fill = Phylum,size = mean),pch = 21, data = nodes) + 
+  #geom_text_repel(aes(X1, X2,label = elements),pch = 21, data = nodes) + 
+  # geom_text(aes(X1,X2,label = elements),pch = 21, data = nodes) +
+  scale_colour_manual(values = c("#377EB8","#E41A1C"))+ 
+  scale_size(range = c(4,14)) +
+  scale_x_continuous(breaks = NULL) + 
+  scale_y_continuous(breaks = NULL) + 
+  theme(panel.background =element_blank()) + 
+  theme(axis.title.x =element_blank(), axis.title.y = element_blank()) + 
+  theme(legend.background= element_rect(colour = NA)) + 
+  theme(panel.background =element_rect(fill = "white", colour = NA)) + 
+  theme(panel.grid.minor =element_blank(), panel.grid.major = element_blank())+  # 设置边框为灰色
+  scale_fill_manual(values = phylum_colors) +# 为每个门设置不同的填充颜色
+  scale_colour_manual(values = c(  "+" = "gray40", "-" = "purple"))+
+  guides(
+    fill = guide_legend(override.aes = list(size = 5)),  # 控制fill图例中点的大小
+    color = guide_legend(override.aes = list(size = 5))  # 控制color图例中点的大小
+  )  
+
+#ggsave(file.path("Correlation_Analysis", "co-ocurrence_model_Gephi.tiff"),dpi=300, width = 20, height = 15, units = "cm")#save this plot 
+
+```
+ 
+
+```{r 功能预测分析(PICRUST2--ggpicrust2包), echo=FALSE}
+##ggpicrust2包由凯斯西储大学张亮亮团队发布,可以分析和解释PICRUSt2功能预测结果
+##基础代码来源：https://github.com/cafferychen777/ggpicrust2?tab=readme-ov-file
+##文章链接:https://pubmed.ncbi.nlm.nih.gov/37527009/;https://mp.weixin.qq.com/s/LE2tHP_P9N58MA9bPHy_gA
+
+#首先更改工作路径
+setwd("E:/Data/202403animal/16S/Rel/Picrust2_result")
+
+# 加载数据
+metadata<-read.csv("metadata_3Group.csv")
+metadata$Group <- factor(metadata$Group, levels = c("Epi","DSS","Ctrl"))  #设置图片中的分组顺序
+
+ko_abundance <- read.table("KO_metagenome_out/pred_metagenome_unstrat.tsv.gz", sep = "\t", header = TRUE) #header=true,设置第一行作为列名;row.names = 1，设置将第一列作为行名
+str(ko_abundance)
+
+# 过滤掉非零值少于 3 的 KEGG 通路
+ko_abundance[ko_abundance == 0] <- 1 
+valid_kos <- rowSums(ko_abundance[, -1] != 0) >= 3   
+ko_abundance_filtered <- ko_abundance[valid_kos, ]
+
+
+# 进行ggpicrust2分析
+results_file_input <- ggpicrust2(data = ko_abundance_filtered, 
+metadata = metadata,
+group = "Group", 
+pathway = "KO",       
+daa_method = "DESeq2",
+ko_to_kegg = TRUE,     
+order = "pathway_class",  
+p_values_bar = TRUE,  
+x_lab = "pathway_name",
+colors= GroupColor) ##可以修改颜色代码
+
+
+results_file_input
+
+results_file_input[[1]]$plot
+results_file_input[[1]]$results
+
+#ggsave('21KOpathway_abundance.png', width = 15, height = 5, bg = 'white')
+
+
+###LinDA:标准的差异丰度分;
+#DESeq2,edgeR：负二项分布，稀疏和非零值较多的数据；  #ALDEx2：负二项分布，大量零值的情况，不适合大数据集；
+#Maslin2：多个影响因子的复杂分析、
+#limma-voom在数据量较大、
+#metagenomeSeq零膨胀模型，高零丰度的数据，但是计算量大，大数据集需要较多计算资源；
+#ANCOM非参数分析，数据稀疏、零值
+
+
+
+#------------通路富集分析如果报错，使用以下分步代码-------------#
+# If you want to analyze KEGG pathway abundance instead of KO within the pathway, turn ko_to_kegg to TRUE.
+# KEGG pathways typically have more explainable descriptions.
+kegg_abundance <- ko2kegg_abundance("KO_metagenome_out/pred_metagenome_unstrat.tsv") 
+metadata<-read.csv("metadata_3Group.csv")
+metadata$Group <- factor(metadata$Group, levels = c( "Epi", "DSS","Ctrl"))#设置图片中的分组顺序
+
+
+# Perform pathway differential abundance analysis (DAA) using ALDEx2 method
+# Please change group to "your_group_column" if you are not using example dataset
+daa_results_df <- pathway_daa(abundance = kegg_abundance, metadata = metadata, group = "Group", daa_method = "DESeq2", select = NULL, reference = NULL) 
+
+
+
+# Filter results for ALDEx2_Welch's t test method/DESeq2 BH
+# Please check the unique(daa_results_df$method) and choose one
+daa_sub_method_results_df <- daa_results_df[daa_results_df$method == "DESeq2", ]
+
+
+# Annotate pathway results using KO to KEGG conversion
+daa_annotated_sub_method_results_df <- pathway_annotation(pathway = "KO", daa_results_df = daa_sub_method_results_df, ko_to_kegg = TRUE)
+
+# Generate pathway error bar plot
+# Please change Group to metadata$your_group_column if you are not using example dataset
+top_10_features <- daa_annotated_sub_method_results_df %>% 
+  arrange(p_adjust) %>% 
+  head(10) %>% 
+  select("feature")#下行pathway_errorbar报错时，可能是差异特征多于30，此处事先选择topn feature来显示
+
+pathway_errorbar(abundance = kegg_abundance, daa_results_df = daa_annotated_sub_method_results_df, Group = metadata$Group, p_values_threshold = 0.05, order = "pathway_class", 
+ select = top_10_features$feature,  # 只选择前 10 个显著特征, 
+  ko_to_kegg = TRUE, p_value_bar = TRUE, colors = GroupColor, x_lab = "pathway_name")
+
+#ggsave('KOpathway_abundance.tiff', width = 18, height = 5, bg = 'white')
+
+
+
+#-------- If you want to analyze EC, MetaCyc, and KO without conversions, turn ko_to_kegg to FALSE-------#
+# Load metadata as a tibble
+# data(metadata)
+ko_abundance <-  read.delim("KO_metagenome_out/pred_metagenome_unstrat.tsv") 
+
+# Generate pathway error bar plot
+# Please change column_to_rownames() to the feature column
+# Please change Group to metadata$your_group_column if you are not using example dataset
+
+daa_results_df1 <- pathway_daa(abundance = ko_abundance %>% column_to_rownames("function."), metadata = metadata, group = "Group", daa_method = "DESeq2", select = NULL, reference = NULL)
+
+# Filter results for DESeq2 method
+daa_sub_method_results_df1 <- daa_results_df1[daa_results_df1$method == "DESeq2", ]
+
+# Annotate pathway results without KO to KEGG conversion
+daa_annotated_sub_method_results_df1 <- pathway_annotation(pathway = "KO", daa_results_df = daa_sub_method_results_df1, ko_to_kegg = FALSE)
+
+# Generate pathway error bar plot
+# Please change column_to_rownames() to the feature column
+# Please change Group to metadata$your_group_column if you are not using example dataset
+metadata$Group <- factor(metadata$Group, levels = c( "Epi", "DSS","Ctrl"))  #设置图片中的分组顺序
+
+pathway_errorbar(abundance = ko_abundance %>% column_to_rownames("function."), daa_results_df = daa_annotated_sub_method_results_df1, Group = metadata$Group, p_values_threshold = 0.05, order = "group",
+select = daa_annotated_sub_method_results_df1 %>% arrange(p_adjust) %>% slice(1:20) %>% dplyr::select(feature) %>% pull(), 
+ko_to_kegg = FALSE, 
+p_value_bar = TRUE, 
+colors =  c("Ctrl" = "#0f6657", "DSS" = "#c74732", "Api" = "#edae11", "Lut" = "#aebea6", "Kae" = "#223e9c", "Que" = "#6a73cf"), 
+x_lab = "description")
+
+#ggsave('KO_EC_abundance.tiff', width = 15, height = 8, bg = 'white')
+
+
+#------------绘制KO热图----------#
+daa_results_df1 <- pathway_daa(abundance = ko_abundance %>% column_to_rownames("function."), metadata = metadata, group = "Group", daa_method = "DESeq2", select = NULL, reference = NULL)
+
+feature_with_p_0.05 <- daa_results_df1 %>% filter(p_adjust < 0.0000000000000005)##通常为0.05，由于值太多，提高p_adjust的阈值
+
+pathway_heatmap(abundance = ko_abundance %>% filter(function. %in% feature_with_p_0.05$feature) %>% column_to_rownames("function."), metadata = metadata, group = "Group", colors = c("Ctrl" = "#0f6657", "DSS" = "#c74732", "Api" = "#edae11", "Lut" = "#aebea6", "Kae" = "#223e9c", "Que" = "#6a73cf"))
+#ggsave('KO_Heatmap.tiff', width = 4, height = 8, bg = 'white')
+
+
+#-------------绘制通路热图--------#
+kegg_abundance$pathway<-row.names(kegg_abundance)
+row.names(kegg_abundance)=NULL
+
+daa_results_df2 <- pathway_daa(abundance = kegg_abundance %>% column_to_rownames("pathway"), metadata = metadata, group = "Group", daa_method = "DESeq2", select = NULL, reference = NULL)
+
+feature_with_p_0.05 <- daa_results_df2 %>% filter(p_adjust < 0.00005) ##通常为0.05，由于feature太多，提高p_adjust的阈值
+
+pathway_heatmap(abundance = kegg_abundance %>% filter(pathway %in% feature_with_p_0.05$feature) %>% column_to_rownames("pathway"), metadata = metadata, group = "Group",colors =  c("Ctrl" = "#0f6657", "DSS" = "#c74732", "Api" = "#edae11", "Lut" = "#aebea6", "Kae" = "#223e9c", "Que" = "#6a73cf"))
+
+#ggsave('Pathway_Heatmap.tiff', width = 4, height = 8, bg = 'white')
+
+
+#-------------绘制KO PCA图--------#
+colnames(metadata)[1]<-"sample_name"
+pathway_pca(abundance= ko_abundance %>% column_to_rownames("function.") , metadata = metadata, group = "Group",colors =  c("Ctrl" = "#0f6657", "DSS" = "#c74732", "Api" = "#edae11", "Lut" = "#aebea6", "Kae" = "#223e9c", "Que" = "#6a73cf"))
+
+#ggsave('KO_PCA.tiff', width = 6, height = 4, bg = 'white')
+
+
+####绘制通路PCA图
+pathway_pca(abundance = kegg_abundance %>% column_to_rownames("pathway"), metadata = metadata, group = "Group",colors =  c("Ctrl" = "#0f6657", "DSS" = "#c74732", "Api" = "#edae11", "Lut" = "#aebea6", "Kae" = "#223e9c", "Que" = "#6a73cf"))
+#ggsave('pathway_PCA.tiff', width = 6, height = 4, bg = 'white')
+
+```
+
